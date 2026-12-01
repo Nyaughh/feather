@@ -12,7 +12,7 @@
 
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, Painter, Pos2, Rect, TextureHandle, TextureOptions,
-    load::SizeHint, pos2,
+    load::SizeHint, pos2, vec2,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,7 +24,7 @@ use crate::theme_files::{
     Background, FileTheme, Fit, ImageFile, ImageKind, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
     MAX_SVG_BYTES, Position, Visuals,
 };
-use crate::themes::{contrast, mix};
+use crate::themes::{contrast, luminance, mix};
 use crate::water;
 
 /// How often the water is redrawn while it moves.
@@ -33,8 +33,8 @@ pub const ANIMATION_FPS: f32 = 8.0;
 /// pointer, a scroll, the window gaining focus), so a window left alone
 /// stops redrawing. The next input starts it again.
 pub const IDLE_AFTER: f64 = 30.0;
-/// The clearest the panels get in showcase mode, before readability has
-/// its say.
+/// How solid the panels are in showcase mode. What is behind them is dimmed
+/// where it would otherwise make text hard to read (see [`ScrimPlan`]).
 pub const SHOWCASE_OPACITY: f32 = 0.2;
 /// The largest a background is kept, in pixels on its longer side.
 const BACKGROUND_SIDE: u32 = 3840;
@@ -42,18 +42,118 @@ const BACKGROUND_SIDE: u32 = 3840;
 const CHARACTER_SIDE: u32 = 2048;
 /// Decoding a picture never takes more memory than this.
 const DECODE_MEMORY: u64 = 512 * 1024 * 1024;
-/// How many points of a background are looked at to judge how bright it is.
-const SAMPLE_SIDE: u32 = 24;
-/// The share of the background, by brightness, that text must read
-/// against. The rest is the most extreme bits (a highlight, a shadow),
-/// which would otherwise make the panels solid over any picture.
-const READABLE_SHARE: f32 = 0.8;
+/// The most cells a picture's [`Extremes`] has on a side.
+const EXTREMES_SIDE: usize = 64;
+/// The window is judged for readability in this many cells.
+const SCRIM_COLUMNS: usize = 48;
+const SCRIM_ROWS: usize = 27;
+/// The contrast text must have over whatever is behind the panels, with a
+/// little to spare for rounding when it is drawn.
+const TEXT_CONTRAST: f32 = 4.6;
+const SECONDARY_CONTRAST: f32 = 3.1;
 
 /// A picture ready to be made into a texture.
 struct Picture {
     image: ColorImage,
-    /// A few of its colors, for judging how bright it is.
-    samples: Vec<Color32>,
+    extremes: Extremes,
+}
+
+/// The lightest and darkest colors in each part of a picture, so the parts
+/// that would be too bright (or too dark) behind text can be found.
+#[derive(Clone, Debug)]
+pub struct Extremes {
+    columns: usize,
+    rows: usize,
+    /// Per cell: the lightest and darkest color in it, each with the most
+    /// opaque alpha found there (so a cell is never judged fainter than it
+    /// can look). Fully see-through cells have alpha 0.
+    light: Vec<Color32>,
+    dark: Vec<Color32>,
+}
+
+impl Extremes {
+    pub fn of(image: &ColorImage) -> Self {
+        let [w, h] = image.size;
+        let columns = w.clamp(1, EXTREMES_SIDE);
+        let rows = h.clamp(1, EXTREMES_SIDE);
+        let mut light = vec![(f32::MIN, [0u8; 3]); columns * rows];
+        let mut dark = vec![(f32::MAX, [0u8; 3]); columns * rows];
+        let mut alpha = vec![0u8; columns * rows];
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b, a] = image.pixels[y * w + x].to_srgba_unmultiplied();
+                if a == 0 {
+                    continue;
+                }
+                let cell = (y * rows / h) * columns + x * columns / w;
+                let lum = luminance(Color32::from_rgb(r, g, b));
+                if lum > light[cell].0 {
+                    light[cell] = (lum, [r, g, b]);
+                }
+                if lum < dark[cell].0 {
+                    dark[cell] = (lum, [r, g, b]);
+                }
+                alpha[cell] = alpha[cell].max(a);
+            }
+        }
+        let color =
+            |(_, [r, g, b]): (f32, [u8; 3]), a: u8| Color32::from_rgba_unmultiplied(r, g, b, a);
+        Self {
+            columns,
+            rows,
+            light: light
+                .iter()
+                .zip(&alpha)
+                .map(|(l, a)| color(*l, *a))
+                .collect(),
+            dark: dark
+                .iter()
+                .zip(&alpha)
+                .map(|(d, a)| color(*d, *a))
+                .collect(),
+        }
+    }
+
+    /// The lightest and darkest colors anywhere in the part of the picture
+    /// `uv` covers (0 to 1 across), or `None` if it is all see-through there.
+    pub fn within(&self, uv: Rect) -> Option<(Color32, Color32)> {
+        let span = |from: f32, to: f32, n: usize| {
+            let first = ((from.clamp(0.0, 1.0) * n as f32).floor() as usize).min(n - 1);
+            let last = ((to.clamp(0.0, 1.0) * n as f32).ceil() as usize).clamp(first + 1, n);
+            first..last
+        };
+        let mut found: Option<(Color32, Color32, u8)> = None;
+        for row in span(uv.top(), uv.bottom(), self.rows) {
+            for column in span(uv.left(), uv.right(), self.columns) {
+                let cell = row * self.columns + column;
+                let (l, d) = (self.light[cell], self.dark[cell]);
+                if l.a() == 0 {
+                    continue;
+                }
+                let opaque = |c: Color32| Color32::from_rgb(c.r(), c.g(), c.b());
+                found = Some(match found {
+                    None => (l, d, l.a()),
+                    Some((fl, fd, fa)) => (
+                        if luminance(opaque(l)) > luminance(opaque(fl)) {
+                            l
+                        } else {
+                            fl
+                        },
+                        if luminance(opaque(d)) < luminance(opaque(fd)) {
+                            d
+                        } else {
+                            fd
+                        },
+                        fa.max(l.a()),
+                    ),
+                });
+            }
+        }
+        found.map(|(l, d, a)| {
+            let with = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
+            (with(l), with(d))
+        })
+    }
 }
 
 /// What a decoding thread sends back.
@@ -67,7 +167,22 @@ struct Decoded {
 struct Loaded {
     path: PathBuf,
     texture: TextureHandle,
-    samples: Vec<Color32>,
+    extremes: Extremes,
+}
+
+/// How much of the shell color is laid over the backdrop, place by place,
+/// so that text on the panels over it reads everywhere: worked out from the
+/// lightest and darkest the background and character can be in each cell
+/// of the window, and drawn as a smooth mesh.
+struct ScrimPlan {
+    signature: u64,
+    rect: Rect,
+    /// Opacity at each corner of each cell, row by row, `SCRIM_COLUMNS + 1`
+    /// to a row. Each corner has the most any cell touching it needs, so
+    /// every point of a cell gets at least what that cell needs.
+    corners: Vec<f32>,
+    /// Roughly what shows through the panels, once dimmed.
+    behind: Color32,
 }
 
 pub struct Backdrop {
@@ -80,7 +195,11 @@ pub struct Backdrop {
     results: (Sender<Decoded>, Receiver<Decoded>),
     /// What is drawn this frame: the theme's visuals and the palette's shell.
     active: Option<(Visuals, Color32)>,
-    surface: Option<(u64, Surface)>,
+    plan: Option<ScrimPlan>,
+    /// How much scrim each color needs, kept between plans (resizing the
+    /// window asks again about mostly the same colors), for the palette,
+    /// opacity and base scrim in the key.
+    needs: (u64, std::collections::HashMap<Color32, f32>),
     /// When the window last had input, in egui's time.
     last_input: Option<f64>,
 }
@@ -94,7 +213,8 @@ impl Backdrop {
             errors: Vec::new(),
             results: mpsc::channel(),
             active: None,
-            surface: None,
+            plan: None,
+            needs: (0, Default::default()),
             last_input: None,
         }
     }
@@ -113,6 +233,7 @@ impl Backdrop {
             self.background = None;
             self.character = None;
             self.errors.clear();
+            self.plan = None;
             theme::set_surface(Surface::SOLID);
             return;
         };
@@ -124,7 +245,13 @@ impl Backdrop {
         }
         let palette = theme::current();
         self.active = Some((visuals.clone(), palette.bg_shell));
-        theme::set_surface(self.surface(visuals, &palette, showcase));
+        let opacity = if showcase {
+            SHOWCASE_OPACITY
+        } else {
+            visuals.panel_opacity
+        };
+        let behind = self.plan(ctx.content_rect(), visuals, &palette, opacity);
+        theme::set_surface(Surface { opacity, behind });
     }
 
     fn load(&mut self, ctx: &egui::Context, key: u64, visuals: &Visuals) {
@@ -186,7 +313,7 @@ impl Backdrop {
                 Ok(picture) => Some(Loaded {
                     texture: ctx.load_texture(name, picture.image, TextureOptions::LINEAR),
                     path,
-                    samples: picture.samples,
+                    extremes: picture.extremes,
                 }),
                 Err(e) => {
                     self.errors.push(e);
@@ -198,65 +325,77 @@ impl Backdrop {
         let character = upload("feather-theme-character", decoded.character);
         self.background = background;
         self.character = character;
-        // The panels may need to be more solid over the new picture.
-        self.surface = None;
+        // What is behind the panels changed.
+        self.plan = None;
     }
 
-    /// How see-through the panels are over these visuals.
-    fn surface(&mut self, visuals: &Visuals, palette: &Palette, showcase: bool) -> Surface {
-        // Everything the answer depends on; checked every frame, so no
-        // more than a hash.
+    /// Works out (or reuses) how much to dim the backdrop in each part of
+    /// `rect` so text on panels of `opacity` over it reads, and returns
+    /// roughly what shows through.
+    fn plan(&mut self, rect: Rect, visuals: &Visuals, palette: &Palette, opacity: f32) -> Color32 {
         let water = match &visuals.background {
             Background::Water(w) => Some([w.top, w.bottom, w.light]),
             _ => None,
         };
+        let loaded = |l: &Option<Loaded>| l.as_ref().map(|l| (l.path.clone(), l.texture.size()));
+        // Everything the answer depends on; checked every frame, so no more
+        // than a hash.
         let signature = egui::util::hash((
+            [rect.width().to_bits(), rect.height().to_bits()],
             visuals.image_key(),
-            visuals.panel_opacity.to_bits(),
-            visuals.scrim.to_bits(),
+            [
+                visuals.panel_opacity.to_bits(),
+                visuals.scrim.to_bits(),
+                opacity.to_bits(),
+            ],
             water,
+            visuals
+                .character
+                .as_ref()
+                .map(|c| (c.position as u8, c.height.to_bits(), c.opacity.to_bits())),
+            match &visuals.background {
+                Background::Image { fit, .. } => Some(*fit as u8),
+                _ => None,
+            },
             [
                 palette.bg_panel,
                 palette.bg_shell,
                 palette.text,
                 palette.text_secondary,
             ],
-            showcase,
-            self.background.as_ref().map(|b| &b.path),
+            loaded(&self.background),
+            loaded(&self.character),
         ));
-        if let Some((cached, surface)) = self.surface
-            && cached == signature
+        if let Some(plan) = &self.plan
+            && plan.signature == signature
         {
-            return surface;
+            return plan.behind;
         }
-        let shell = palette.bg_shell;
-        let mut behind: Vec<Color32> = match &visuals.background {
-            Background::Water(water) => water::samples(water),
-            Background::Image { .. } => self
-                .background
-                .as_ref()
-                .map(|b| b.samples.iter().map(|c| over(*c, shell)).collect())
-                .unwrap_or_default(),
-            Background::None => Vec::new(),
-        };
-        if behind.is_empty() {
-            behind.push(shell);
+        let needs_key = egui::util::hash((
+            [
+                palette.bg_panel,
+                palette.bg_shell,
+                palette.text,
+                palette.text_secondary,
+            ],
+            [opacity.to_bits(), visuals.scrim.to_bits()],
+        ));
+        if self.needs.0 != needs_key {
+            self.needs = (needs_key, Default::default());
         }
-        for color in &mut behind {
-            *color = mix(*color, shell, visuals.scrim);
-        }
-        let wanted = if showcase {
-            SHOWCASE_OPACITY
-        } else {
-            visuals.panel_opacity
-        };
-        let opacity = wanted.max(readable_opacity(&behind, palette)).min(0.99);
-        let surface = Surface {
+        let plan = ScrimPlan::work_out(
+            &mut self.needs.1,
+            signature,
+            rect,
+            visuals,
+            palette,
             opacity,
-            behind: average(&behind),
-        };
-        self.surface = Some((signature, surface));
-        surface
+            self.background.as_ref(),
+            self.character.as_ref(),
+        );
+        let behind = plan.behind;
+        self.plan = Some(plan);
+        behind
     }
 
     /// Draws the backdrop over `rect`, under everything else, and asks for
@@ -314,14 +453,199 @@ impl Backdrop {
                 Color32::WHITE.gamma_multiply(character.opacity),
             );
         }
-        if visuals.scrim > 0.0 {
-            painter.rect_filled(
-                rect,
-                CornerRadius::ZERO,
-                shell.gamma_multiply(visuals.scrim),
-            );
+        // Dimmed where it has to be for text to read, and by the theme's
+        // own scrim everywhere else.
+        match self.plan.as_ref().filter(|p| p.rect.size() == rect.size()) {
+            Some(plan) => painter.add(plan.mesh(rect, *shell)),
+            // Not worked out for this size yet (the window is being resized
+            // this very frame): cover it all rather than risk it.
+            None => painter.rect_filled(rect, CornerRadius::ZERO, *shell),
+        };
+    }
+}
+
+impl ScrimPlan {
+    #[allow(clippy::too_many_arguments)]
+    fn work_out(
+        known: &mut std::collections::HashMap<Color32, f32>,
+        signature: u64,
+        rect: Rect,
+        visuals: &Visuals,
+        palette: &Palette,
+        opacity: f32,
+        background: Option<&Loaded>,
+        character: Option<&Loaded>,
+    ) -> Self {
+        let shell = palette.bg_shell;
+        let base = visuals.scrim;
+        // Many cells share colors (whole rows of water, say).
+        let mut need = |color: Color32| -> f32 {
+            *known
+                .entry(color)
+                .or_insert_with(|| scrim_needed(color, palette, opacity, base))
+        };
+        let placed_background = match (&visuals.background, background) {
+            (Background::Image { file, fit }, Some(loaded)) if loaded.path == file.path => {
+                let (shown, uv) = place_background(rect, loaded.texture.size_vec2(), *fit);
+                Some((loaded, shown, uv))
+            }
+            _ => None,
+        };
+        let placed_character = visuals.character.as_ref().and_then(|c| {
+            let loaded = character.filter(|l| l.path == c.file.path)?;
+            let shown = place_character(rect, loaded.texture.size_vec2(), c.position, c.height);
+            Some((loaded, shown, c.opacity))
+        });
+        let cell_size = vec2(
+            rect.width() / SCRIM_COLUMNS as f32,
+            rect.height() / SCRIM_ROWS as f32,
+        );
+        let mut cells = vec![base; SCRIM_COLUMNS * SCRIM_ROWS];
+        let mut seen = Vec::new();
+        for row in 0..SCRIM_ROWS {
+            for column in 0..SCRIM_COLUMNS {
+                let cell = Rect::from_min_size(
+                    rect.min + vec2(column as f32 * cell_size.x, row as f32 * cell_size.y),
+                    cell_size,
+                );
+                // The lightest and darkest the background can be here.
+                let mut under: Vec<Color32> = match &visuals.background {
+                    Background::Water(water) => {
+                        let (light, dark) = water::extremes(rect, cell.y_range(), water);
+                        vec![light, dark]
+                    }
+                    Background::Image { .. } => match placed_background {
+                        Some((loaded, shown, uv)) => {
+                            let mut colors = Vec::new();
+                            let inside = cell.intersect(shown);
+                            if inside.is_positive()
+                                && let Some((light, dark)) =
+                                    loaded.extremes.within(sub_uv(inside, shown, uv))
+                            {
+                                colors.push(over(light, shell));
+                                colors.push(over(dark, shell));
+                            }
+                            if !shown.contains_rect(cell) || colors.is_empty() {
+                                colors.push(shell);
+                            }
+                            colors
+                        }
+                        // Not loaded yet: nothing drawn but the shell.
+                        None => vec![shell],
+                    },
+                    Background::None => vec![shell],
+                };
+                // The character over it, at its own opacity.
+                if let Some((loaded, shown, character_opacity)) = placed_character {
+                    let inside = cell.intersect(shown);
+                    if inside.is_positive()
+                        && let Some((light, dark)) = loaded.extremes.within(sub_uv(
+                            inside,
+                            shown,
+                            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                        ))
+                    {
+                        let faded = |c: Color32| {
+                            let alpha = (f32::from(c.a()) * character_opacity).round() as u8;
+                            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+                        };
+                        let backgrounds = under.clone();
+                        for b in backgrounds {
+                            under.push(over(faded(light), b));
+                            under.push(over(faded(dark), b));
+                        }
+                    }
+                }
+                let needed = under.iter().map(|c| need(*c)).fold(base, f32::max);
+                cells[row * SCRIM_COLUMNS + column] = needed;
+                seen.extend(under.into_iter().map(|c| mix(c, shell, needed)));
+            }
+        }
+        let mut corners = vec![0.0f32; (SCRIM_COLUMNS + 1) * (SCRIM_ROWS + 1)];
+        for row in 0..=SCRIM_ROWS {
+            for column in 0..=SCRIM_COLUMNS {
+                let mut most: f32 = 0.0;
+                for r in row.saturating_sub(1)..(row + 1).min(SCRIM_ROWS) {
+                    for c in column.saturating_sub(1)..(column + 1).min(SCRIM_COLUMNS) {
+                        most = most.max(cells[r * SCRIM_COLUMNS + c]);
+                    }
+                }
+                corners[row * (SCRIM_COLUMNS + 1) + column] = most;
+            }
+        }
+        Self {
+            signature,
+            rect,
+            corners,
+            behind: average(&seen),
         }
     }
+
+    /// The scrim over `rect`, in `color`.
+    fn mesh(&self, rect: Rect, color: Color32) -> egui::Shape {
+        let mut mesh = egui::Mesh::default();
+        let step = vec2(
+            rect.width() / SCRIM_COLUMNS as f32,
+            rect.height() / SCRIM_ROWS as f32,
+        );
+        for row in 0..=SCRIM_ROWS {
+            for column in 0..=SCRIM_COLUMNS {
+                let alpha = self.corners[row * (SCRIM_COLUMNS + 1) + column];
+                mesh.colored_vertex(
+                    rect.min + vec2(column as f32 * step.x, row as f32 * step.y),
+                    color.gamma_multiply(alpha),
+                );
+            }
+        }
+        let width = (SCRIM_COLUMNS + 1) as u32;
+        for row in 0..SCRIM_ROWS as u32 {
+            for column in 0..SCRIM_COLUMNS as u32 {
+                let a = row * width + column;
+                mesh.add_triangle(a, a + 1, a + width);
+                mesh.add_triangle(a + 1, a + width + 1, a + width);
+            }
+        }
+        egui::Shape::mesh(mesh)
+    }
+}
+
+/// The part of a picture (in `uv`, 0 to 1) that shows in `part` of the
+/// rectangle `shown` it is drawn into.
+fn sub_uv(part: Rect, shown: Rect, uv: Rect) -> Rect {
+    let at = |p: Pos2| {
+        pos2(
+            uv.left() + (p.x - shown.left()) / shown.width() * uv.width(),
+            uv.top() + (p.y - shown.top()) / shown.height() * uv.height(),
+        )
+    };
+    Rect::from_min_max(at(part.min), at(part.max))
+}
+
+/// How much of the shell color must be laid over `under` (at least `base`)
+/// for text on a panel of `opacity` over it to read: body text at 4.5:1 and
+/// secondary text at 3:1, on both the panel and the shell.
+pub fn scrim_needed(under: Color32, palette: &Palette, opacity: f32, base: f32) -> f32 {
+    let reads = |scrim: f32| {
+        let dimmed = mix(under, palette.bg_shell, scrim);
+        [palette.bg_panel, palette.bg_shell].iter().all(|surface| {
+            let seen = mix(dimmed, *surface, opacity);
+            contrast(palette.text, seen) >= TEXT_CONTRAST
+                && contrast(palette.text_secondary, seen) >= SECONDARY_CONTRAST
+        })
+    };
+    if reads(base) {
+        return base;
+    }
+    if !reads(1.0) {
+        return 1.0;
+    }
+    // The smallest that reads, to within 1/256, then a step more.
+    let (mut low, mut high) = (base, 1.0);
+    for _ in 0..8 {
+        let mid = (low + high) / 2.0;
+        if reads(mid) { high = mid } else { low = mid }
+    }
+    (high + 1.0 / 256.0).min(1.0)
 }
 
 /// Whether the water should keep moving: it is meant to, the window has
@@ -344,34 +668,6 @@ fn average(colors: &[Color32]) -> Color32 {
         (colors.iter().map(|c| f32::from(get(c))).sum::<f32>() / n).round() as u8
     };
     Color32::from_rgb(sum(Color32::r), sum(Color32::g), sum(Color32::b))
-}
-
-/// The least opacity at which the panels keep text readable over most of
-/// what is behind them: body text at 4.5:1 and secondary text at 3:1, on
-/// both the panel and the shell, over all but the most extreme
-/// [`READABLE_SHARE`] of `behind`.
-pub fn readable_opacity(behind: &[Color32], palette: &Palette) -> f32 {
-    let needed = |under: Color32| -> f32 {
-        let mut opacity = 0.0;
-        while opacity < 1.0 {
-            let reads = [palette.bg_panel, palette.bg_shell].iter().all(|surface| {
-                let seen = mix(under, *surface, opacity);
-                contrast(palette.text, seen) >= 4.5 && contrast(palette.text_secondary, seen) >= 3.0
-            });
-            if reads {
-                return opacity;
-            }
-            opacity += 0.05;
-        }
-        1.0
-    };
-    let mut needs: Vec<f32> = behind.iter().map(|c| needed(*c)).collect();
-    if needs.is_empty() {
-        return 0.0;
-    }
-    needs.sort_by(f32::total_cmp);
-    let index = ((needs.len() as f32 * READABLE_SHARE).ceil() as usize).clamp(1, needs.len()) - 1;
-    needs[index]
 }
 
 /// Where a background picture goes, and which part of it shows.
@@ -457,8 +753,8 @@ fn decode(file: &ImageFile, side: u32) -> Result<Picture, String> {
             )
         }
     };
-    let samples = samples(&image);
-    Ok(Picture { image, samples })
+    let extremes = Extremes::of(&image);
+    Ok(Picture { image, extremes })
 }
 
 /// The most elements an SVG may have (counted roughly, by its `<`s).
@@ -576,32 +872,6 @@ fn bytecount(bytes: &[u8], byte: u8) -> usize {
     bytes.iter().filter(|b| **b == byte).count()
 }
 
-/// An even spread of a picture's colors, with their alpha.
-fn samples(image: &ColorImage) -> Vec<Color32> {
-    let [w, h] = image.size;
-    if w == 0 || h == 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for j in 0..SAMPLE_SIDE {
-        for i in 0..SAMPLE_SIDE {
-            let x = ((i as f32 + 0.5) / SAMPLE_SIDE as f32 * w as f32) as usize;
-            let y = ((j as f32 + 0.5) / SAMPLE_SIDE as f32 * h as f32) as usize;
-            let c = image.pixels[y.min(h - 1) * w + x.min(w - 1)];
-            // Back from premultiplied to the color as drawn at that alpha.
-            let a = c.a();
-            out.push(if a == 0 {
-                Color32::TRANSPARENT
-            } else {
-                let un =
-                    |v: u8| ((u16::from(v) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8;
-                Color32::from_rgba_unmultiplied(un(c.r()), un(c.g()), un(c.b()), a)
-            });
-        }
-    }
-    out
-}
-
 /// Whether a picture can be shown, for tests elsewhere.
 #[cfg(test)]
 pub fn decodes(file: &ImageFile) -> bool {
@@ -613,61 +883,71 @@ mod tests {
     use super::*;
     use crate::theme_files::Water;
     use crate::themes::{FEATHER_DARK, FEATHER_LIGHT};
-    use eframe::egui::vec2;
 
     fn rect(w: f32, h: f32) -> Rect {
         Rect::from_min_size(Pos2::ZERO, vec2(w, h))
     }
 
     #[test]
-    fn text_stays_readable_over_any_background() {
+    fn the_scrim_makes_text_read_over_anything() {
+        let rect = rect(1600.0, 900.0);
         for palette in [FEATHER_DARK, FEATHER_LIGHT] {
-            for behind in [
-                vec![Color32::WHITE; 10],
-                vec![Color32::BLACK; 10],
-                water::samples(&Water::DEEP),
-                vec![Color32::from_rgb(0xff, 0x00, 0xaa); 4],
-            ] {
-                let opacity = readable_opacity(&behind, &palette);
-                // Check the promise against most of what is behind.
-                let mut reading: Vec<f32> = behind
-                    .iter()
-                    .map(|c| contrast(palette.text, mix(*c, palette.bg_panel, opacity)))
-                    .collect();
-                reading.sort_by(f32::total_cmp);
-                let worst_allowed = reading[((reading.len() as f32) * 0.2) as usize];
-                assert!(
-                    worst_allowed >= 4.5,
-                    "{worst_allowed} dark={}",
-                    palette.dark
-                );
+            let mut behind = vec![
+                Color32::WHITE,
+                Color32::BLACK,
+                Color32::from_rgb(0xff, 0x00, 0xaa),
+                Color32::from_rgb(0x80, 0x80, 0x80),
+            ];
+            for band in 0..9 {
+                let rows = egui::Rangef::new(band as f32 * 100.0, band as f32 * 100.0 + 100.0);
+                let (light, dark) = water::extremes(rect, rows, &Water::DEEP);
+                behind.extend([light, dark]);
             }
-            // Behind that already reads needs no panel at all.
-            assert_eq!(readable_opacity(&[palette.bg_panel], &palette), 0.0);
+            for opacity in [SHOWCASE_OPACITY, 0.5, 0.85, 1.0] {
+                for under in &behind {
+                    let scrim = scrim_needed(*under, &palette, opacity, 0.1);
+                    assert!(scrim >= 0.1);
+                    let dimmed = mix(*under, palette.bg_shell, scrim);
+                    for surface in [palette.bg_panel, palette.bg_shell] {
+                        let seen = mix(dimmed, surface, opacity);
+                        assert!(contrast(palette.text, seen) >= 4.5, "{under:?} {opacity}");
+                        assert!(contrast(palette.text_secondary, seen) >= 3.0);
+                    }
+                }
+            }
+            // What already reads needs only the theme's own scrim.
+            assert_eq!(scrim_needed(palette.bg_panel, &palette, 0.5, 0.15), 0.15);
         }
-        // Light text over white needs a mostly solid panel.
-        assert!(readable_opacity(&[Color32::WHITE], &FEATHER_DARK) >= 0.7);
+        // Light text over white under a clear panel: dimmed most of the way.
+        assert!(scrim_needed(Color32::WHITE, &FEATHER_DARK, SHOWCASE_OPACITY, 0.0) > 0.6);
     }
 
     #[test]
-    fn showcase_is_clearer_but_never_unreadable() {
-        let theme = crate::theme_files::bundled();
-        let mut backdrop = Backdrop::new();
-        let palette = theme.dark;
-        let normal = backdrop.surface(&theme.visuals, &palette, false);
-        let showcase = backdrop.surface(&theme.visuals, &palette, true);
-        assert_eq!(normal.opacity, theme.visuals.panel_opacity);
-        assert!(showcase.opacity < normal.opacity);
-        let behind: Vec<Color32> = water::samples(&Water::DEEP)
-            .into_iter()
-            .map(|c| mix(c, palette.bg_shell, theme.visuals.scrim))
-            .collect();
-        let floor = readable_opacity(&behind, &palette);
-        assert!(showcase.opacity >= SHOWCASE_OPACITY.max(floor) - 0.01);
-
-        // The light side, over the same deep water, has to be more solid.
-        let light = backdrop.surface(&theme.visuals, &theme.light, true);
-        assert!(light.opacity > showcase.opacity);
+    fn extremes_find_the_lightest_and_darkest_parts() {
+        // Left half black, right half white, bottom row see-through.
+        let mut image = ColorImage::filled([8, 4], Color32::BLACK);
+        for y in 0..4 {
+            for x in 4..8 {
+                image.pixels[y * 8 + x] = Color32::WHITE;
+            }
+        }
+        for x in 0..8 {
+            image.pixels[3 * 8 + x] = Color32::TRANSPARENT;
+        }
+        let extremes = Extremes::of(&image);
+        let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        assert_eq!(extremes.within(all), Some((Color32::WHITE, Color32::BLACK)));
+        let left = Rect::from_min_max(Pos2::ZERO, pos2(0.4, 0.5));
+        assert_eq!(
+            extremes.within(left),
+            Some((Color32::BLACK, Color32::BLACK))
+        );
+        let bottom = Rect::from_min_max(pos2(0.0, 0.8), pos2(1.0, 1.0));
+        assert_eq!(
+            extremes.within(bottom),
+            None,
+            "nothing but see-through there"
+        );
     }
 
     #[test]
@@ -733,14 +1013,17 @@ mod tests {
         };
         let picture = decode(&file(&png, ImageKind::Raster), 1500).unwrap();
         assert_eq!(picture.image.size, [1500, 500]);
-        assert_eq!(picture.samples.len(), (SAMPLE_SIDE * SAMPLE_SIDE) as usize);
-        assert_eq!(picture.samples[0], Color32::from_rgb(10, 200, 30));
+        let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let green = Color32::from_rgb(10, 200, 30);
+        assert_eq!(picture.extremes.within(all), Some((green, green)));
 
         let picture = decode(&file(&svg, ImageKind::Svg), 400).unwrap();
         assert_eq!(picture.image.size, [200, 400]);
         // The top is red, the bottom see-through.
-        assert_eq!(picture.samples[0], Color32::from_rgb(255, 0, 0));
-        assert_eq!(picture.samples.last().unwrap().a(), 0);
+        let red = Color32::from_rgb(255, 0, 0);
+        assert_eq!(picture.extremes.within(all), Some((red, red)));
+        let bottom = Rect::from_min_max(pos2(0.0, 0.6), pos2(1.0, 1.0));
+        assert_eq!(picture.extremes.within(bottom), None);
 
         std::fs::write(&svg, "<svg").unwrap();
         assert!(decode(&file(&svg, ImageKind::Svg), 400).is_err());
@@ -1063,6 +1346,168 @@ mod tests {
         );
     }
 
+    /// Draws `theme`'s backdrop with a panel (or the shell) over the whole
+    /// window, as Feather does, and checks that text could be read on every
+    /// single pixel of it.
+    fn every_pixel_reads(theme: &FileTheme, name: &str) {
+        use crate::settings::{Settings, ThemeChoice};
+        let ctx = egui::Context::default();
+        let mut library = crate::theme_files::Library::bundled_only();
+        if library.find(&theme.id).is_none() {
+            library.themes.push(theme.clone());
+        }
+        let mut renderer = crate::offscreen::Renderer::default();
+        let mut backdrop = Backdrop::new();
+        let (w, h) = (360usize, 220usize);
+        let wanted = theme.visuals.background != Background::None
+            && !matches!(theme.visuals.background, Background::Water(_));
+        for dark in [true, false] {
+            let settings = Settings {
+                theme_name: theme.id.clone(),
+                theme: if dark {
+                    ThemeChoice::Dark
+                } else {
+                    ThemeChoice::Light
+                },
+                ..Settings::default()
+            };
+            for showcase in [false, true] {
+                for fill in ["panel", "shell"] {
+                    let mut draw = |backdrop: &mut Backdrop| {
+                        renderer.frame(&ctx, w, h, theme.palette(dark).bg_shell, |ui| {
+                            crate::theme::apply(ui.ctx(), &settings, &library);
+                            backdrop.prepare(ui.ctx(), Some(theme), showcase);
+                            let rect = ui.ctx().content_rect();
+                            backdrop.paint(ui.ctx(), ui.painter(), rect);
+                            let color = if fill == "panel" {
+                                theme::panel_fill()
+                            } else {
+                                theme::shell_fill()
+                            };
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, color);
+                        })
+                    };
+                    // Wait for the pictures, as the window would.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    loop {
+                        draw(&mut backdrop);
+                        let loaded = (!wanted || backdrop.background.is_some())
+                            && (theme.visuals.character.is_none() || backdrop.character.is_some());
+                        if loaded {
+                            break;
+                        }
+                        assert!(std::time::Instant::now() < deadline, "never loaded");
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    let frame = draw(&mut backdrop);
+                    let palette = theme::current();
+                    let mut worst = f32::MAX;
+                    for (i, p) in frame.pixels.iter().enumerate() {
+                        // The outermost pixels are where egui fades the
+                        // panel's own edge; text never sits there.
+                        let (x, y) = (i % w, i / w);
+                        if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+                            continue;
+                        }
+                        let seen = Color32::from_rgb(p[0], p[1], p[2]);
+                        let reads = contrast(palette.text, seen);
+                        worst = worst.min(reads);
+                        assert!(
+                            reads >= 4.5,
+                            "{name} dark={dark} showcase={showcase} {fill}: text on {seen:?} at \
+                             {},{} is {reads:.2}:1",
+                            i % w,
+                            i / w
+                        );
+                        assert!(contrast(palette.text_secondary, seen) >= 3.0);
+                    }
+                    frame.snapshot(&format!("reads-{name}-{dark}-{showcase}-{fill}"));
+                    assert!(worst >= 4.5);
+                }
+            }
+        }
+    }
+
+    /// The round-3 case: a background that is dark in places and white in
+    /// others, an opaque white character over it, and clear panels. Text
+    /// must read on every pixel, over the white parts and the character
+    /// too, while the dark parts still show through.
+    #[test]
+    fn bright_artwork_never_hides_text() {
+        let root = crate::safe_fs::tests::temp_dir("bright");
+        let dir = root.join("mixed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut background = image::RgbaImage::from_pixel(64, 32, image::Rgba([0, 0, 0, 255]));
+        for y in 0..32 {
+            for x in 40..64 {
+                background.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        background.save(dir.join("bg.png")).unwrap();
+        let mut character = image::RgbaImage::from_pixel(40, 80, image::Rgba([255, 255, 255, 255]));
+        for y in 0..20 {
+            for x in 0..40 {
+                character.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+            }
+        }
+        character.save(dir.join("me.png")).unwrap();
+        let parsed = crate::theme_files::parse(
+            "name = \"Mixed\"\n\
+             [dark]\npanel = \"#101010\"\ntext = \"#eeeeee\"\n\
+             [light]\npanel = \"#fafafa\"\ntext = \"#111111\"\n\
+             [background]\nimage = \"bg.png\"\nscrim = 0\n\
+             [character]\nimage = \"me.png\"\nposition = \"left\"\nheight = 0.9\n\
+             [panels]\nopacity = 0.5\n",
+            "file:mixed",
+            Some(&dir),
+        )
+        .unwrap();
+        assert!(parsed.broken.is_empty(), "{:?}", parsed.broken);
+        every_pixel_reads(&parsed.theme, "mixed");
+
+        // And the dark parts aren't simply covered up: in showcase, a dark
+        // theme's panel over the black part (away from the character) is
+        // darker than the panel's own color.
+        let ctx = egui::Context::default();
+        let mut library = crate::theme_files::Library::bundled_only();
+        library.themes.push(parsed.theme.clone());
+        let settings = crate::settings::Settings {
+            theme_name: "file:mixed".to_owned(),
+            theme: crate::settings::ThemeChoice::Dark,
+            ..Default::default()
+        };
+        let mut renderer = crate::offscreen::Renderer::default();
+        let mut backdrop = Backdrop::new();
+        let mut last = None;
+        for _ in 0..500 {
+            let frame = renderer.frame(&ctx, 360, 220, Color32::BLACK, |ui| {
+                crate::theme::apply(ui.ctx(), &settings, &library);
+                backdrop.prepare(ui.ctx(), Some(&parsed.theme), true);
+                let rect = ui.ctx().content_rect();
+                backdrop.paint(ui.ctx(), ui.painter(), rect);
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::ZERO, theme::panel_fill());
+            });
+            last = Some(frame);
+            if backdrop.background.is_some() && backdrop.character.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let frame = last.unwrap();
+        let through = frame.average(Rect::from_min_size(pos2(200.0, 20.0), vec2(20.0, 20.0)));
+        assert!(
+            luminance(through) < luminance(parsed.theme.dark.bg_panel),
+            "{through:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn text_reads_everywhere_over_the_water() {
+        every_pixel_reads(crate::theme_files::bundled(), "water");
+    }
+
     /// Runs one frame without a window, as a renderer would.
     fn frame(ctx: &egui::Context, run: impl FnMut(&mut egui::Ui)) {
         let mut output = ctx.run_ui(egui::RawInput::default(), run);
@@ -1106,10 +1551,16 @@ mod tests {
             });
         }
         assert!(backdrop.errors.is_empty(), "{:?}", backdrop.errors);
-        // A white picture behind light text: the panels have to be solid
-        // enough to read on, whatever the theme asked for.
+        // The panels are as clear as asked; a white picture behind light
+        // text is dimmed everywhere instead.
         let surface = theme::surface();
-        assert!(surface.opacity > theme.visuals.panel_opacity, "{surface:?}");
+        assert_eq!(surface.opacity, theme.visuals.panel_opacity);
+        let plan = backdrop.plan.as_ref().unwrap();
+        assert!(
+            plan.corners.iter().all(|a| *a > 0.3),
+            "{:?}",
+            &plan.corners[..8]
+        );
         let seen = mix(surface.behind, theme.dark.bg_panel, surface.opacity);
         assert!(contrast(theme.dark.text, seen) >= 4.5, "{surface:?}");
 

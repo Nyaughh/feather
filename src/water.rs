@@ -10,11 +10,11 @@
 //! Everything is computed from the time it is drawn at, so drawing it at a
 //! few frames a second is enough and drawing it once gives a still picture.
 
-use eframe::egui::{Color32, Mesh, Pos2, Rect, Shape, pos2};
+use eframe::egui::{Color32, Mesh, Pos2, Rangef, Rect, Shape, pos2};
 use std::sync::OnceLock;
 
 use crate::theme_files::Water;
-use crate::themes::mix;
+use crate::themes::{luminance, mix};
 
 const W: f32 = 1600.0;
 const H: f32 = 900.0;
@@ -289,20 +289,55 @@ fn gradient_at(stops: &[(f32, Color32)], t: f32) -> Color32 {
     stops[stops.len() - 1].1
 }
 
-/// What the water looks like at a spread of points, top to bottom, for
-/// working out how solid the panels over it must be.
-pub fn samples(water: &Water) -> Vec<Color32> {
+/// How far down (in the scene's 900) the ripples of light can reach, with
+/// room for their sway.
+const LIGHT_REACHES: f32 = 360.0;
+/// How far down the lighter band along the surface reaches.
+const BAND_REACHES: f32 = 140.0;
+/// How far down bubbles can be.
+const BUBBLES_REACH: f32 = 620.0;
+
+/// The lightest and darkest the water can be anywhere across `rect` within
+/// the rows `rows` (window coordinates), at any moment of its movement.
+/// Left to right is ignored, which only ever widens the range.
+pub fn extremes(rect: Rect, rows: Rangef, water: &Water) -> (Color32, Color32) {
     let colors = colors(water);
-    (0..48)
-        .map(|i| {
-            let t = (i as f32 + 0.5) / 48.0;
-            if t < 0.06 {
-                colors.band
-            } else {
-                gradient_at(&colors.gradient, t)
-            }
-        })
-        .collect()
+    let place = Place::new(rect);
+    let scene = |y: f32| (y - place.origin.y) / place.scale;
+    let (top, bottom) = (scene(rows.min), scene(rows.max));
+    let mut candidates = Vec::new();
+    // The gradient over these rows: its ends and any stop in between.
+    let t = |y: f32| (y / H).clamp(0.0, 1.0);
+    candidates.push(gradient_at(&colors.gradient, t(top)));
+    candidates.push(gradient_at(&colors.gradient, t(bottom)));
+    for (stop, color) in colors.gradient {
+        if (t(top)..=t(bottom)).contains(&stop) {
+            candidates.push(color);
+        }
+    }
+    let gradient = candidates.clone();
+    if top < BAND_REACHES {
+        candidates.push(colors.band);
+    }
+    if top < LIGHT_REACHES {
+        candidates.extend([colors.light, colors.bright, colors.strand]);
+    }
+    if top < BUBBLES_REACH {
+        // A bubble over any of the water behind it.
+        let bubble = mix(water.light, water.bottom, 0.55);
+        candidates.extend(gradient.iter().map(|g| mix(*g, bubble, 0.55)));
+    }
+    let lightest = candidates
+        .iter()
+        .copied()
+        .max_by(|a, b| luminance(*a).total_cmp(&luminance(*b)))
+        .unwrap_or(water.top);
+    let darkest = candidates
+        .iter()
+        .copied()
+        .min_by(|a, b| luminance(*a).total_cmp(&luminance(*b)))
+        .unwrap_or(water.bottom);
+    (lightest, darkest)
 }
 
 /// Goes from 0 to 1 and back over `2 × period` seconds, easing at each end.
@@ -534,9 +569,24 @@ mod tests {
     }
 
     #[test]
-    fn samples_run_from_surface_to_depths() {
-        let samples = samples(&Water::DEEP);
-        assert_eq!(samples.len(), 48);
-        assert!(luminance(samples[0]) > luminance(samples[47]) * 10.0);
+    fn extremes_cover_every_pixel_the_water_paints() {
+        let (w, h) = (240, 160);
+        let rect = Rect::from_min_size(Pos2::ZERO, eframe::egui::vec2(w as f32, h as f32));
+        for time in [0.0, 0.7, 1.9, 3.3, 8.8] {
+            let pixels = render(w, h, time);
+            for band in 0..16 {
+                let rows = Rangef::new(band as f32 * 10.0, band as f32 * 10.0 + 10.0);
+                let (light, dark) = extremes(rect, rows, &Water::DEEP);
+                for y in band * 10..band * 10 + 10 {
+                    for x in 0..w {
+                        let [r, g, b] = pixels[y * w + x];
+                        let lum = luminance(Color32::from_rgb(r, g, b));
+                        // A little slack for how edges are blended.
+                        assert!(lum <= luminance(light) + 0.01, "{time} {x},{y} too light");
+                        assert!(lum >= luminance(dark) - 0.01, "{time} {x},{y} too dark");
+                    }
+                }
+            }
+        }
     }
 }

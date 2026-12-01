@@ -151,7 +151,10 @@ fn fill_triangle(
     let max_y = a.y.max(b.y).max(c.y).min(clip.bottom()).ceil().max(0.0) as usize;
     for y in min_y..max_y {
         for x in min_x..max_x {
-            let p = pos2(x as f32 + 0.5, y as f32 + 0.5);
+            // A hair off the pixel's center, so a pixel exactly on the edge
+            // two triangles share is painted by one of them, not both (what
+            // a GPU's fill rule does).
+            let p = pos2(x as f32 + 0.5 + 1.0 / 1024.0, y as f32 + 0.5 + 1.0 / 2048.0);
             if !clip.contains(p) {
                 continue;
             }

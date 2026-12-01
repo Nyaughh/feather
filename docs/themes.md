@@ -166,11 +166,13 @@ Menus, popups and dialogs are always solid.
 background off. It is shared by every window and applies to whichever theme has
 a background.
 
-Neither `opacity` nor Showcase can make text hard to read: Feather looks at the
-background's colours (after the scrim) and keeps the panels at least solid
-enough for `text` to have a 4.5:1 contrast and `text_secondary` 3:1 over most
-of it. A bright background under a dark theme, or a dark one under a light
-theme, keeps the panels more solid than asked.
+Neither `opacity` nor Showcase can make text hard to read. Feather looks at
+everything behind the panels, the background and the character, part by part,
+and lays more of the shell colour over just the parts that are too bright (or,
+for a light theme, too dark) for the text, so `text` has at least a 4.5:1
+contrast and `text_secondary` 3:1 everywhere. The rest shows through at the
+`scrim` and `opacity` the theme asks for. A bright picture under a dark theme
+therefore looks dimmed where it is bright, rather than hidden altogether.
 
 ## Pictures
 
@@ -200,8 +202,8 @@ theme in use.
 - Keep `text` on `panel` at 7:1 or more and `text_secondary` at 4.5:1 or more.
   Feather warns below 4.5:1.
 - A dark theme wants a background whose busy, bright parts are small; a light
-  theme wants a pale one. A big highlight right where the sidebar is makes
-  Feather keep the panels solid.
+  theme wants a pale one. Parts that fight the theme (a white character behind
+  a dark theme, say) are dimmed until text reads over them.
 - Raise `scrim` (0.3 to 0.5) to calm a busy picture rather than lowering the
   panels' opacity.
 - Put a character on the side away from the sidebar (`"right"`), where there's

@@ -161,10 +161,11 @@ window, in front of the background and behind the panels.
 
 Menus, popups and dialogs are always solid. Feather also has a **Showcase**
 switch in Settings that makes the panels nearly clear. Neither it nor
-`opacity` can make text hard to read: Feather keeps the panels solid enough
-for `text` to reach 4.5:1 and `text_secondary` 3:1 against most of the
-background, so a background that's too bright for the theme just keeps the
-panels more solid.
+`opacity` can make text hard to read: Feather dims, with the `shell` colour,
+just the parts of the background and character that are too bright (or too
+dark) for the text, so `text` reaches 4.5:1 and `text_secondary` 3:1
+everywhere. A background that's too bright for the theme ends up dimmed
+where it's bright.
 
 Numbers outside their range are brought into it, and keys Feather doesn't
 know are ignored; both are reported as warnings. A wrong type (a number in
@@ -210,8 +211,9 @@ Contrast is the WCAG ratio between two colours, from 1:1 to 21:1.
 - Keep `shell` close to `panel` (a few percent darker in a dark theme), make
   `border` subtle and `border_strong` a step stronger.
 - A dark theme wants a background that is mostly dark with small bright
-  parts; a light theme wants a pale one. A background that fights the theme
-  keeps the panels nearly solid.
+  parts; a light theme wants a pale one. Parts that fight the theme (a white
+  character behind a dark theme, say) are dimmed until text reads over them,
+  so they won't look as bright as drawn.
 - For a busy picture, raise `scrim` (0.3 to 0.5) rather than lowering the
   panels' opacity.
 - Put a character on the right: the sidebar, full of names, is on the left.
