@@ -1010,10 +1010,7 @@ impl App {
             crate::theme_files::Library::watch(crate::theme_files::themes_dir(), &cc.egui_ctx);
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, &settings, &themes);
-        egui_extras::install_image_loaders(&cc.egui_ctx);
-        // Added last, so every image comes to it first.
-        let images = Arc::new(crate::images::Loader::new());
-        cc.egui_ctx.add_image_loader(images.clone());
+        let images = crate::images::install(&cc.egui_ctx);
         ui::titlebar::prepare_window(cc);
 
         let mut app = Self {

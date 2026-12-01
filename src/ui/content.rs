@@ -1183,7 +1183,7 @@ fn markdown_view(
     let base = file
         .path
         .parent()
-        .map(|dir| format!("file://{}/", dir.display()))
+        .map(crate::images::folder_uri)
         .unwrap_or_else(|| "file://".to_owned());
 
     // HTML in the document is turned into Markdown once, not every frame.
