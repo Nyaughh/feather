@@ -12,6 +12,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::settings::{Accent, Settings, ThemeChoice};
+use crate::theme_files::{FileTheme, Library};
 use crate::themes;
 
 // ── Palette ────────────────────────────────────────────────────────────────
@@ -80,6 +81,11 @@ fn palette() -> Palette {
     CURRENT.with(Cell::get)
 }
 
+/// The palette in use.
+pub fn current() -> Palette {
+    palette()
+}
+
 /// The color of each accent choice in dark or light mode; `None` means
 /// "whatever the theme uses". Where one shade can't do both, the light-mode
 /// one is deeper so it still stands out on white (and white text on it reads).
@@ -132,8 +138,9 @@ pub fn text_on(fill: Color32) -> Color32 {
     }
 }
 
-/// The palette the settings ask for, given whether the system is in dark mode.
-pub fn resolve(settings: &Settings, system_dark: bool) -> Palette {
+/// The palette the settings ask for, given whether the system is in dark
+/// mode and the themes there are as files.
+pub fn resolve(settings: &Settings, system_dark: bool, files: &[FileTheme]) -> Palette {
     let dark = match settings.theme {
         ThemeChoice::Dark => true,
         ThemeChoice::Light => false,
@@ -144,7 +151,13 @@ pub fn resolve(settings: &Settings, system_dark: bool) -> Palette {
         .iter()
         .find(|t| t.id() == settings.theme_name)
         .and_then(|t| themes::import_css(&t.css).ok())
-        .and_then(|t| t.pick(dark));
+        .and_then(|t| t.pick(dark))
+        .or_else(|| {
+            files
+                .iter()
+                .find(|t| t.id == settings.theme_name)
+                .map(|t| t.palette(dark))
+        });
     let mut palette = custom.unwrap_or_else(|| {
         let presets = themes::presets();
         let preset = presets
@@ -163,6 +176,70 @@ pub fn resolve(settings: &Settings, system_dark: bool) -> Palette {
 
 pub fn is_dark() -> bool {
     palette().dark
+}
+
+/// How the window's surfaces sit over a theme's background: their opacity,
+/// and roughly what shows through from behind them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    pub opacity: f32,
+    pub behind: Color32,
+}
+
+impl Surface {
+    pub const SOLID: Self = Self {
+        opacity: 1.0,
+        behind: Color32::BLACK,
+    };
+}
+
+thread_local! {
+    static SURFACE: Cell<Surface> = const { Cell::new(Surface::SOLID) };
+}
+
+/// Set each frame by the backdrop.
+pub fn set_surface(surface: Surface) {
+    SURFACE.with(|s| s.set(surface));
+}
+
+pub fn surface() -> Surface {
+    SURFACE.with(Cell::get)
+}
+
+/// Whether a theme's background shows behind the surfaces.
+pub fn has_backdrop() -> bool {
+    surface().opacity < 1.0
+}
+
+/// The fill for the shell (title bar, sidebar): see-through over a theme's
+/// background, solid otherwise.
+pub fn shell_fill() -> Color32 {
+    bg_shell().gamma_multiply(surface().opacity)
+}
+
+/// The fill for the content and terminal panels.
+pub fn panel_fill() -> Color32 {
+    bg_panel().gamma_multiply(surface().opacity)
+}
+
+/// The gaps around the inset panels: the background itself, where there is one.
+pub fn gap_fill() -> Color32 {
+    if has_backdrop() {
+        Color32::TRANSPARENT
+    } else {
+        bg_shell()
+    }
+}
+
+/// A solid stand-in for the see-through panel, for strips that have to hide
+/// what scrolls beneath them (the editor's line numbers).
+pub fn panel_cover() -> Color32 {
+    let surface = surface();
+    if surface.opacity >= 1.0 {
+        bg_panel()
+    } else {
+        themes::mix(surface.behind, bg_panel(), surface.opacity)
+    }
 }
 
 /// Window shell, behind the sidebar.
@@ -392,7 +469,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 /// Applies the user's theme, accent, zoom and font size. Cheap to call again;
 /// returns whether anything visible changed.
-pub fn apply(ctx: &egui::Context, settings: &Settings) -> bool {
+pub fn apply(ctx: &egui::Context, settings: &Settings, files: &Library) -> bool {
     let zoom_changed = (ctx.zoom_factor() - settings.zoom).abs() > 0.001;
     if zoom_changed {
         ctx.set_zoom_factor(settings.zoom);
@@ -406,6 +483,7 @@ pub fn apply(ctx: &egui::Context, settings: &Settings) -> bool {
         settings.font_size.to_bits(),
         system_dark,
         &settings.custom_themes,
+        files.generation,
     ));
     let styled = egui::Id::unique(STYLED);
     if ctx.data(|d| d.get_temp::<u64>(styled)) == Some(signature) && !zoom_changed {
@@ -413,7 +491,7 @@ pub fn apply(ctx: &egui::Context, settings: &Settings) -> bool {
     }
     ctx.data_mut(|d| d.insert_temp(styled, signature));
 
-    let next = resolve(settings, system_dark);
+    let next = resolve(settings, system_dark, &files.themes);
     CURRENT.with(|current| current.set(next));
     STAMP.with(|stamp| stamp.set(stamp.get() + 1));
     ctx.set_theme(if next.dark {
@@ -590,7 +668,7 @@ mod tests {
                         accent,
                         ..Settings::default()
                     };
-                    let p = resolve(&settings, dark);
+                    let p = resolve(&settings, dark, &[]);
                     let text = text_on(p.accent);
                     let (rest, hover) = (
                         themes::contrast(text, p.accent),
@@ -619,7 +697,7 @@ mod tests {
                     accent,
                     ..Settings::default()
                 };
-                let p = resolve(&settings, dark);
+                let p = resolve(&settings, dark, &[]);
                 CURRENT.with(|c| c.set(p));
                 let text = p.syntax[syntax::TEXT as usize];
                 let wash = accent_wash(0.45, p.bg_panel, text);

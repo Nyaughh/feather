@@ -75,7 +75,7 @@ pub fn show(
 ) {
     Panel::top("titlebar")
         .exact_size(TITLEBAR_HEIGHT)
-        .frame(Frame::new().fill(theme::bg_shell()))
+        .frame(Frame::new().fill(theme::shell_fill()))
         .show_separator_line(false)
         .show(ui, |ui| bar(ui, repo, sidebar_open, recent, updater, cmds));
 }

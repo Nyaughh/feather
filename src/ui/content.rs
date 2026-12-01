@@ -1037,7 +1037,7 @@ fn editor_view(
             let strip =
                 Rect::from_min_max(clip.min, pos2(clip.left() + gutter - 6.0, clip.bottom()));
             ui.painter()
-                .rect_filled(strip, CornerRadius::ZERO, theme::bg_panel());
+                .rect_filled(strip, CornerRadius::ZERO, theme::panel_cover());
             if settings.line_numbers {
                 let mut number = 1usize;
                 let mut starts_line = true;
@@ -1134,7 +1134,7 @@ fn code_view(ui: &mut Ui, rel: &str, doc: &TextDoc, jump: &mut Option<Jump>, set
             let gutter_rect =
                 Rect::from_min_size(pos2(left, rect.top()), vec2(gutter - 6.0, rect.height()));
             ui.painter()
-                .rect_filled(gutter_rect, CornerRadius::ZERO, theme::bg_panel());
+                .rect_filled(gutter_rect, CornerRadius::ZERO, theme::panel_cover());
             if settings.line_numbers {
                 ui.painter().text(
                     pos2(left + gutter - 16.0, rect.center().y),
@@ -1428,7 +1428,7 @@ fn diff_row(
     let gutter_rect =
         Rect::from_min_size(pos2(left, rect.top()), vec2(gutter - 4.0, rect.height()));
     let painter = ui.painter();
-    painter.rect_filled(gutter_rect, CornerRadius::ZERO, theme::bg_panel());
+    painter.rect_filled(gutter_rect, CornerRadius::ZERO, theme::panel_cover());
     if let Some(bg) = bg {
         painter.rect_filled(gutter_rect, CornerRadius::ZERO, bg);
     }

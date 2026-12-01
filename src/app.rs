@@ -98,6 +98,10 @@ pub enum Cmd {
     ToggleSettings,
     /// Open the dialog for pasting in a theme.
     ImportTheme,
+    /// Show the folder theme files go in, making it first if need be.
+    OpenThemesFolder,
+    /// Copy the instructions for an AI agent to make a theme.
+    CopyThemePrompt,
     CheckForUpdates,
     InstallUpdate,
     RestartToUpdate,
@@ -969,6 +973,10 @@ pub struct App {
     /// Shares settings with the other windows.
     store: Store,
     pub theme_import: Option<ThemeImport>,
+    /// Themes from files: the bundled one and the themes folder's.
+    pub themes: crate::theme_files::Library,
+    /// Draws a theme's background behind the panels.
+    pub backdrop: crate::backdrop::Backdrop,
     pub repo: Option<Repo>,
     pub toast: Option<Toast>,
     pub markdown: CommonMarkCache,
@@ -996,8 +1004,12 @@ impl App {
         // Also moves over settings saved by versions before the shared file.
         let (store, settings) = Store::open_default();
 
+        // Waits a moment for the themes folder, so a theme from it is in
+        // place from the first frame.
+        let themes =
+            crate::theme_files::Library::watch(crate::theme_files::themes_dir(), &cc.egui_ctx);
         theme::install_fonts(&cc.egui_ctx);
-        theme::apply(&cc.egui_ctx, &settings);
+        theme::apply(&cc.egui_ctx, &settings, &themes);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         // Added last, so every image comes to it first.
         let images = Arc::new(crate::images::Loader::new());
@@ -1008,6 +1020,8 @@ impl App {
             settings,
             store,
             theme_import: None,
+            themes,
+            backdrop: crate::backdrop::Backdrop::new(),
             repo: None,
             toast: None,
             markdown: CommonMarkCache::default(),
@@ -1468,6 +1482,27 @@ impl App {
             (Cmd::ToggleSidebar, _) => self.settings.sidebar_open = !self.settings.sidebar_open,
             (Cmd::ToggleSettings, _) => self.settings_open = !self.settings_open,
             (Cmd::ImportTheme, _) => self.theme_import = Some(ThemeImport::default()),
+            (Cmd::CopyThemePrompt, _) => {
+                ctx.copy_text(crate::theme_files::AGENT_PROMPT.to_owned());
+                self.toast = Some(Toast::info(
+                    "Copied instructions for making a Feather theme. Paste them into any AI                      agent's chat, then describe the theme you want."
+                        .to_owned(),
+                    now,
+                ));
+            }
+            (Cmd::OpenThemesFolder, _) => match &self.themes.dir {
+                Some(dir) => match crate::theme_files::open_folder(dir) {
+                    Ok(()) => self.themes.rescan(),
+                    Err(e) => self.toast = Some(Toast::error(e, now)),
+                },
+                None => {
+                    self.toast = Some(Toast::error(
+                        "This system has no place for Feather's files, so there's no themes                          folder."
+                            .to_owned(),
+                        now,
+                    ));
+                }
+            },
             (Cmd::CheckForUpdates, _) => self.updater.check(true),
             (Cmd::InstallUpdate, _) => self.updater.install(),
             (Cmd::RestartToUpdate, _) => match self.updater.relaunch() {
@@ -1643,8 +1678,13 @@ pub fn focus_pane_shortcut(key: egui::Key) -> egui::KeyboardShortcut {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Picks up setting changes, and the system switching light/dark.
-        theme::apply(&ctx, &self.settings);
+        // Picks up setting changes, edited theme files, and the system
+        // switching light/dark.
+        self.themes.poll();
+        theme::apply(&ctx, &self.settings, &self.themes);
+        let file_theme = self.themes.find(&self.settings.theme_name);
+        self.backdrop
+            .prepare(&ctx, file_theme, self.settings.showcase);
 
         let mut cmds = Vec::new();
         self.tick(&ctx, &mut cmds);

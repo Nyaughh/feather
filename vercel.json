@@ -6,6 +6,13 @@
   "outputDirectory": "dist",
   "headers": [
     {
+      "source": "/theme-agent-prompt.md",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" }
+      ]
+    },
+    {
       "source": "/install.sh",
       "headers": [
         { "key": "Content-Type", "value": "text/plain; charset=utf-8" },

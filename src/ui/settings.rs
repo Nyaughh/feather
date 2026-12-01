@@ -9,8 +9,16 @@ use super::widgets::{ButtonKind, button, icon_button, popup_frame, segmented};
 use crate::app::Cmd;
 use crate::settings::{Accent, FONT_SIZES, Settings, TAB_SIZES, ThemeChoice, ZOOM_LEVELS};
 use crate::theme::{self, icon};
+use crate::theme_files::{Background, Library, Severity};
 use crate::themes;
 use crate::update::{self, Updater};
+
+/// The themes from files, and what is wrong with any of them.
+pub struct Themes<'a> {
+    pub library: &'a Library,
+    /// Pictures of the theme in use that couldn't be shown.
+    pub picture_errors: &'a [String],
+}
 
 const WIDTH: f32 = 540.0;
 const CONTROL_COLUMN: f32 = 190.0;
@@ -19,6 +27,7 @@ pub fn show(
     ctx: &egui::Context,
     settings: &mut Settings,
     open: &mut bool,
+    themes: &Themes<'_>,
     updater: &Updater,
     cmds: &mut Vec<Cmd>,
 ) {
@@ -66,7 +75,7 @@ pub fn show(
                             top: 6,
                             bottom: 20,
                         })
-                        .show(ui, |ui| body(ui, settings, updater, cmds));
+                        .show(ui, |ui| body(ui, settings, themes, updater, cmds));
                 });
         });
     if close || modal.should_close() {
@@ -74,9 +83,16 @@ pub fn show(
     }
 }
 
-fn body(ui: &mut Ui, settings: &mut Settings, updater: &Updater, cmds: &mut Vec<Cmd>) {
+fn body(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    themes: &Themes<'_>,
+    updater: &Updater,
+    cmds: &mut Vec<Cmd>,
+) {
     section(ui, "Appearance");
-    theme_grid(ui, settings, cmds);
+    theme_grid(ui, settings, themes.library, cmds);
+    theme_problems(ui, themes);
     row(
         ui,
         "Mode",
@@ -98,6 +114,22 @@ fn body(ui: &mut Ui, settings: &mut Settings, updater: &Updater, cmds: &mut Vec<
         },
     );
     accent_row(ui, &mut settings.accent);
+    let backdrop = themes
+        .library
+        .find(&settings.theme_name)
+        .is_some_and(|t| t.visuals.is_visible());
+    row(
+        ui,
+        "Showcase",
+        if backdrop {
+            "Make the panels nearly clear to show off the theme's background. They stay \
+             solid enough for text to read."
+        } else {
+            "Makes the panels nearly clear over a theme's background. This theme has none: \
+             try Deep Water."
+        },
+        |ui| toggle(ui, "showcase", &mut settings.showcase),
+    );
     row(
         ui,
         "Interface size",
@@ -502,25 +534,57 @@ fn accent_picker(ui: &mut Ui, accent: &mut Accent) {
 }
 
 /// The themes, two to a row, each drawn in its own colors.
-fn theme_grid(ui: &mut Ui, settings: &mut Settings, cmds: &mut Vec<Cmd>) {
+fn theme_grid(ui: &mut Ui, settings: &mut Settings, library: &Library, cmds: &mut Vec<Cmd>) {
     const HEIGHT: f32 = 44.0;
     const GAP: f32 = 8.0;
     let dark = theme::is_dark();
 
-    // (id, name, palette, is custom)
-    let mut cards: Vec<(String, String, theme::Palette, bool)> = themes::presets()
+    let mut cards: Vec<Card> = themes::presets()
         .iter()
-        .map(|p| {
-            let palette = if dark { p.dark } else { p.light };
-            (p.id.to_owned(), p.name.to_owned(), palette, false)
+        .map(|p| Card {
+            id: p.id.to_owned(),
+            name: p.name.to_owned(),
+            palette: if dark { p.dark } else { p.light },
+            removable: false,
+            backdrop: None,
+            about: None,
         })
         .collect();
+    for file in &library.themes {
+        let mut about = file.description.clone();
+        if let Some(dir) = &file.dir {
+            if !about.is_empty() {
+                about.push_str("\n\n");
+            }
+            about.push_str(&format!("From {}", dir.display()));
+        }
+        let palette = file.palette(dark);
+        cards.push(Card {
+            id: file.id.clone(),
+            name: file.name.clone(),
+            palette,
+            removable: false,
+            backdrop: match &file.visuals.background {
+                Background::Water(water) => Some(water.top),
+                Background::Image { .. } => Some(palette.text_muted),
+                Background::None => file.visuals.character.as_ref().map(|_| palette.text_muted),
+            },
+            about: Some(about).filter(|a| !a.is_empty()),
+        });
+    }
     for custom in &settings.custom_themes {
         if let Some(palette) = themes::import_css(&custom.css)
             .ok()
             .and_then(|t| t.pick(dark))
         {
-            cards.push((custom.id(), custom.name.clone(), palette, true));
+            cards.push(Card {
+                id: custom.id(),
+                name: custom.name.clone(),
+                palette,
+                removable: true,
+                backdrop: None,
+                about: None,
+            });
         }
     }
 
@@ -530,9 +594,20 @@ fn theme_grid(ui: &mut Ui, settings: &mut Settings, cmds: &mut Vec<Cmd>) {
     for pair in cards.chunks(2) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
-            for (id, name, palette, custom) in pair {
+            for card in pair {
+                let Card {
+                    id,
+                    name,
+                    palette,
+                    removable: custom,
+                    backdrop,
+                    about,
+                } = card;
                 let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
-                let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                let mut response = response.on_hover_cursor(CursorIcon::PointingHand);
+                if let Some(about) = about {
+                    response = response.on_hover_text(about);
+                }
                 let selected = settings.theme_name == *id;
                 let outline = if selected {
                     Stroke::new(2.0, theme::accent())
@@ -549,13 +624,23 @@ fn theme_grid(ui: &mut Ui, settings: &mut Settings, cmds: &mut Vec<Cmd>) {
                     outline,
                     StrokeKind::Inside,
                 );
-                painter.text(
+                let name_rect = painter.text(
                     pos2(rect.left() + 14.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     name,
                     theme::medium_font(13.0),
                     palette.text,
                 );
+                // Themes with a background get a small picture mark.
+                if let Some(color) = backdrop {
+                    super::widgets::paint_icon(
+                        ui,
+                        pos2(name_rect.right() + 12.0, rect.center().y),
+                        icon::FILE_IMAGE,
+                        12.0,
+                        *color,
+                    );
+                }
                 let mut x = rect.right() - if *custom { 40.0 } else { 16.0 };
                 for color in [palette.red, palette.green, palette.blue, palette.accent] {
                     painter.circle_filled(pos2(x, rect.center().y), 5.0, color);
@@ -600,6 +685,117 @@ fn theme_grid(ui: &mut Ui, settings: &mut Settings, cmds: &mut Vec<Cmd>) {
         {
             cmds.push(Cmd::ImportTheme);
         }
+        let folder = library.dir.as_ref().map_or_else(
+            || "There is nowhere to keep theme files on this system".to_owned(),
+            |dir| {
+                format!(
+                    "A folder per theme, with a theme.toml and its pictures. Feather picks up \
+                     changes as they're saved.\n\n{}",
+                    dir.display()
+                )
+            },
+        );
+        if button(
+            ui,
+            ButtonKind::Secondary,
+            "Open themes folder",
+            None,
+            library.dir.is_some(),
+        )
+        .on_hover_text(folder)
+        .clicked()
+        {
+            cmds.push(Cmd::OpenThemesFolder);
+        }
+        if button(ui, ButtonKind::Secondary, "Copy for agents", None, true)
+            .on_hover_text(
+                "Copies instructions that let any AI agent (Claude, ChatGPT, Codex...) make a                  theme for you: paste them into its chat and describe the theme you want.",
+            )
+            .clicked()
+        {
+            cmds.push(Cmd::CopyThemePrompt);
+        }
     });
     ui.add_space(6.0);
+}
+
+/// A theme in the grid.
+struct Card {
+    id: String,
+    name: String,
+    palette: theme::Palette,
+    /// An imported theme, which can be removed here. Theme files are removed
+    /// by deleting their folder.
+    removable: bool,
+    /// The color of the mark for a theme with a background.
+    backdrop: Option<Color32>,
+    /// Shown on hover.
+    about: Option<String>,
+}
+
+/// What is wrong with the theme files, by folder, so whoever is making one
+/// can see why it doesn't look as expected.
+fn theme_problems(ui: &mut Ui, themes: &Themes<'_>) {
+    let problems = &themes.library.problems;
+    if problems.is_empty() && themes.picture_errors.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    egui::Frame::new()
+        .fill(theme::overlay(6))
+        .stroke(Stroke::new(1.0, theme::border()))
+        .corner_radius(CornerRadius::same(theme::radius()))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(
+                egui::RichText::new("Theme files")
+                    .font(theme::medium_font(12.5))
+                    .color(theme::text()),
+            );
+            let line = |ui: &mut Ui, color: Color32, label: &str, text: &str| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        egui::RichText::new(label)
+                            .font(theme::medium_font(12.0))
+                            .color(color),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(text)
+                                .size(12.0)
+                                .color(theme::text_secondary()),
+                        )
+                        .wrap(),
+                    );
+                });
+            };
+            // A runaway folder could list hundreds; the first few say enough.
+            for problem in problems.iter().take(30) {
+                let (color, what) = match problem.severity {
+                    Severity::NotLoaded => (theme::red(), "not loaded"),
+                    Severity::Broken => (theme::red(), "picture"),
+                    Severity::Warning => (theme::yellow(), "check"),
+                };
+                line(
+                    ui,
+                    color,
+                    &format!("{} ({what})", problem.folder),
+                    &problem.message,
+                );
+            }
+            if problems.len() > 30 {
+                line(
+                    ui,
+                    theme::text_muted(),
+                    "…",
+                    &format!("and {} more", problems.len() - 30),
+                );
+            }
+            for error in themes.picture_errors {
+                line(ui, theme::red(), "picture", error);
+            }
+        });
 }

@@ -70,6 +70,23 @@ for (const button of document.querySelectorAll('button[data-copy]')) {
   });
 }
 
+// Copies a file from the site, such as the instructions for AI agents.
+for (const button of document.querySelectorAll('button[data-copy-url]')) {
+  const label = button.textContent;
+  button.addEventListener('click', async () => {
+    try {
+      const response = await fetch(button.dataset.copyUrl);
+      if (!response.ok) throw new Error(`${response.status}`);
+      await navigator.clipboard.writeText(await response.text());
+      button.textContent = 'Copied';
+    } catch {
+      // Show the text instead, to copy by hand.
+      window.location.href = button.dataset.copyUrl;
+    }
+    setTimeout(() => { button.textContent = label; }, 1800);
+  });
+}
+
 // ── Releases ─────────────────────────────────────────────────────────────────
 
 const CACHE_KEY = 'feather.releases';

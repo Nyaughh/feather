@@ -939,6 +939,7 @@ dependencies = [
  "sha2",
  "syntect",
  "tar",
+ "toml",
  "two-face",
  "ureq",
  "vt100",

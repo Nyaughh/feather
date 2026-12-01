@@ -52,6 +52,8 @@ fn right_dock_size(available: f32) -> (f32, std::ops::RangeInclusive<f32>) {
 
 pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     let ctx = ui.ctx().clone();
+    // A theme's background, under everything else.
+    app.backdrop.paint(&ctx, ui.painter(), ctx.content_rect());
     titlebar::show(
         ui,
         app.repo.as_ref(),
@@ -72,7 +74,7 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                     .resizable(true)
                     .default_size(264.0)
                     .size_range(sidebar_widths(ui.available_width(), right_dock))
-                    .frame(Frame::new().fill(theme::bg_shell()))
+                    .frame(Frame::new().fill(theme::shell_fill()))
                     .show_separator_line(false)
                     .show(ui, |ui| sidebar::show(ui, repo, &app.settings, cmds));
             }
@@ -94,7 +96,7 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 };
                 panel
                     .resizable(true)
-                    .frame(Frame::new().fill(theme::bg_shell()).inner_margin(Margin {
+                    .frame(Frame::new().fill(theme::gap_fill()).inner_margin(Margin {
                         left: if sidebar_open || dock == TerminalDock::Right {
                             0
                         } else {
@@ -107,7 +109,7 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                     .show_separator_line(false)
                     .show(ui, |ui| {
                         Frame::new()
-                            .fill(theme::bg_panel())
+                            .fill(theme::panel_fill())
                             .stroke(Stroke::new(1.0, theme::border()))
                             .corner_radius(CornerRadius::same(theme::panel_radius()))
                             .show(ui, |ui| {
@@ -122,7 +124,7 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
 
             // The content sits in a bordered, rounded panel inset from the shell.
             CentralPanel::default()
-                .frame(Frame::new().fill(theme::bg_shell()).inner_margin(Margin {
+                .frame(Frame::new().fill(theme::gap_fill()).inner_margin(Margin {
                     left: if sidebar_open { 0 } else { 8 },
                     right: 8,
                     top: 0,
@@ -130,7 +132,7 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 }))
                 .show(ui, |ui| {
                     Frame::new()
-                        .fill(theme::bg_panel())
+                        .fill(theme::panel_fill())
                         .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(CornerRadius::same(theme::panel_radius()))
                         .show(ui, |ui| {
@@ -153,6 +155,10 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             &ctx,
             &mut app.settings,
             &mut app.settings_open,
+            &settings::Themes {
+                library: &app.themes,
+                picture_errors: &app.backdrop.errors,
+            },
             &app.updater,
             cmds,
         );
@@ -248,7 +254,7 @@ pub(crate) fn folder_label(path: &std::path::Path) -> (String, String) {
 
 fn welcome(ui: &mut Ui, settings: &Settings, cmds: &mut Vec<Cmd>) {
     CentralPanel::default()
-        .frame(Frame::new().fill(theme::bg_shell()))
+        .frame(Frame::new().fill(theme::shell_fill()))
         .show(ui, |ui| {
             let width = 360.0_f32.min(ui.available_width() - 48.0);
             let recent: Vec<_> = settings.recent.iter().take(6).collect();

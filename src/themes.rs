@@ -132,6 +132,75 @@ impl Seed {
     }
 }
 
+/// The names of a seed's colors, as theme files spell them.
+pub const SEED_COLORS: [&str; 18] = [
+    "shell",
+    "panel",
+    "elevated",
+    "input",
+    "border",
+    "border_strong",
+    "text",
+    "text_secondary",
+    "text_muted",
+    "text_faint",
+    "accent",
+    "green",
+    "red",
+    "yellow",
+    "blue",
+    "orange",
+    "purple",
+    "teal",
+];
+
+/// A whole seed from a panel and a text color plus whichever of the others
+/// `given` has (by the names in [`SEED_COLORS`]). The rest are worked out
+/// the way an imported theme's are, and status colors that would be hard to
+/// read on the panel are nudged until they aren't.
+pub fn complete_seed(
+    panel: Color32,
+    text: Color32,
+    given: impl Fn(&str) -> Option<Color32>,
+    radius: Option<u8>,
+) -> Seed {
+    let dark = luminance(panel) < 0.4;
+    let base = if dark { FEATHER_DARK } else { FEATHER_LIGHT };
+    let black = Color32::BLACK;
+    let readable = |c: Color32| legible(c, panel, text);
+    let or = |name: &str, fallback: Color32| given(name).unwrap_or(fallback);
+    let secondary = or("text_secondary", mix(text, panel, 0.35));
+    let border = or("border", mix(panel, text, 0.12));
+    Seed {
+        shell: or("shell", mix(panel, black, if dark { 0.3 } else { 0.035 })),
+        panel,
+        elevated: or(
+            "elevated",
+            if dark {
+                mix(panel, Color32::WHITE, 0.04)
+            } else {
+                panel
+            },
+        ),
+        input: or("input", if dark { mix(panel, black, 0.2) } else { panel }),
+        border,
+        border_strong: or("border_strong", mix(border, text, 0.16)),
+        text,
+        text_secondary: secondary,
+        text_muted: or("text_muted", mix(secondary, panel, 0.3)),
+        text_faint: or("text_faint", mix(secondary, panel, 0.58)),
+        accent: or("accent", base.accent),
+        green: or("green", readable(base.green)),
+        red: or("red", readable(base.red)),
+        yellow: or("yellow", readable(base.yellow)),
+        blue: or("blue", readable(base.blue)),
+        orange: or("orange", readable(base.orange)),
+        purple: or("purple", readable(base.syntax[syntax::KEYWORD as usize])),
+        teal: or("teal", readable(base.syntax[syntax::ESCAPE as usize])),
+        radius: radius.unwrap_or(6).min(12),
+    }
+}
+
 /// The id of the theme a new install uses.
 pub const DEFAULT_THEME: &str = "feather";
 

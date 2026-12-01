@@ -102,6 +102,9 @@ pub struct Settings {
     pub theme_name: String,
     pub custom_themes: Vec<CustomTheme>,
     pub accent: Accent,
+    /// Makes the panels nearly clear, to show off a theme's background.
+    /// They never get clearer than keeps text readable.
+    pub showcase: bool,
     /// Scale of the whole interface.
     pub zoom: f32,
 
@@ -146,6 +149,7 @@ impl Default for Settings {
             theme_name: crate::themes::DEFAULT_THEME.to_owned(),
             custom_themes: Vec::new(),
             accent: Accent::Theme,
+            showcase: false,
             zoom: 1.0,
             font_size: 12.5,
             line_wrap: false,
@@ -185,5 +189,41 @@ impl Settings {
         if !TAB_SIZES.contains(&self.tab_size) {
             self.tab_size = 4;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Settings saved by 0.6.3, before themes could be files: everything
+    /// still reads, and the new switch starts off.
+    #[test]
+    fn settings_saved_before_theme_files_still_load() {
+        let saved = r#"{
+            "recent": ["/code/feather"],
+            "sidebar_open": true,
+            "theme": "Dark",
+            "theme_name": "custom:Sunset",
+            "custom_themes": [{"name": "Sunset", "css": ":root { --background: #fff; --foreground: #111; }"}],
+            "accent": "Violet",
+            "zoom": 1.1,
+            "font_size": 14.0,
+            "terminal_dock": "Right",
+            "revision": 2
+        }"#;
+        let settings: Settings = serde_json::from_str(saved).unwrap();
+        assert_eq!(settings.theme_name, "custom:Sunset");
+        assert_eq!(settings.custom_themes[0].name, "Sunset");
+        assert_eq!(settings.accent, Accent::Violet);
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert!(!settings.showcase);
+        // And a theme from a file is remembered like any other.
+        let mut settings = settings;
+        settings.theme_name = "file:deep-sea".to_owned();
+        settings.showcase = true;
+        let again: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(again, settings);
     }
 }

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod backdrop;
 mod cli;
 mod diff;
 mod document;
@@ -10,15 +11,19 @@ mod graph;
 mod images;
 mod instance;
 mod markdown;
+#[cfg(test)]
+mod offscreen;
 mod settings;
 mod shell_command;
 mod store;
 mod terminal;
 mod theme;
+mod theme_files;
 mod themes;
 mod tree;
 mod ui;
 mod update;
+mod water;
 mod worker;
 
 use cli::{Request, Target, WindowChoice};

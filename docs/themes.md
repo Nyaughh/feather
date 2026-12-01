@@ -1,0 +1,217 @@
+# Theme files
+
+A Feather theme can be a folder of files: a `theme.toml` that gives its colours,
+and, if you like, a background picture (or Feather's animated water), a
+character drawn over it, and how see-through the panels are. Feather watches the
+themes folder, so a theme appears in **Settings > Appearance** as soon as it's
+saved, and changes to it show up a moment later in every open window.
+
+Themes pasted in from tweakcn still work as before. Theme files are a second
+way, made to be easy to write by hand or by an AI agent.
+
+To have an AI agent make one, use **Copy for agents** next to **Open themes
+folder** in Settings (or on the website). It copies
+[theme-agent-prompt.md](theme-agent-prompt.md), a self-contained version of
+this page written for agents: paste it into any agent's chat, then describe the
+theme you want.
+
+## Where themes go
+
+Each theme is a folder inside the themes folder. **Settings > Appearance > Open
+themes folder** opens it (and makes it, the first time).
+
+| System  | Themes folder                                                    |
+|---------|------------------------------------------------------------------|
+| Windows | `%APPDATA%\feather\data\themes`                                  |
+| macOS   | `~/Library/Application Support/feather/themes`                   |
+| Linux   | `$XDG_DATA_HOME/feather/themes`, usually `~/.local/share/feather/themes` |
+
+```text
+themes/
+  deep-sea/            the folder's name is the theme's id
+    theme.toml         required
+    background.jpg     any pictures the manifest names
+    character.svg
+```
+
+Folders whose names start with `.` are skipped. Pick a theme by clicking it in
+Settings; Feather remembers it as `file:<folder name>`.
+
+## A complete example
+
+```toml
+name = "Deep Sea"
+description = "Navy glass over moving water."
+
+[dark]
+shell = "#05143c"
+panel = "#081b4b"
+text = "#eaf6ff"
+text_secondary = "#c2dcf2"
+accent = "#2fd0f0"
+
+[light]
+panel = "#f5fbff"
+text = "#0a2540"
+accent = "#0369a8"
+
+[background]
+type = "water"
+scrim = 0.15
+
+[character]
+image = "character.svg"
+position = "right"
+height = 0.85
+
+[panels]
+opacity = 0.8
+```
+
+Feather ships this kind of theme as **Deep Water**
+([`assets/themes/deep-water/theme.toml`](../assets/themes/deep-water/theme.toml)).
+
+## The manifest, `theme.toml`
+
+[TOML](https://toml.io): `key = value` lines, grouped under `[section]`
+headings. Text goes in double quotes; numbers and `true`/`false` don't.
+
+### Top level
+
+| Key           | Type | Default  | Meaning                                      |
+|---------------|------|----------|----------------------------------------------|
+| `name`        | text | required | The name shown in Settings.                  |
+| `description` | text | `""`     | Shown when the pointer rests on the theme.   |
+| `author`      | text | `""`     | Who made it. Not shown; for your own notes.  |
+
+### `[dark]` and `[light]`
+
+The colours for each mode. Give at least one of the two sections; if there's
+only one, it's used in both modes. Each section needs `panel` and `text`; every
+other colour is worked out from those two when it's left out.
+
+| Key              | Default when left out                      | Used for                                  |
+|------------------|--------------------------------------------|-------------------------------------------|
+| `panel`          | required                                   | The main background: editor, terminal.    |
+| `text`           | required                                   | Body text.                                |
+| `shell`          | `panel`, a little darker                   | Title bar, sidebar, the window around the panels. |
+| `elevated`       | `panel` (a touch lighter when dark)        | Menus, popups and dialogs.                |
+| `input`          | `panel` (a little darker when dark)        | Text fields.                              |
+| `border`         | `panel` 12% of the way to `text`           | Dividers and outlines.                    |
+| `border_strong`  | `border`, a step towards `text`            | Outlines of controls.                     |
+| `text_secondary` | `text` 35% of the way to `panel`           | Less important text.                      |
+| `text_muted`     | between `text_secondary` and `panel`       | Hints and labels.                         |
+| `text_faint`     | closer still to `panel`                    | The faintest marks.                       |
+| `accent`         | Feather's accent                           | Buttons, selections, links.               |
+| `green`          | Feather's, made readable on `panel`        | Added lines, strings in code.             |
+| `red`            | likewise                                   | Removed lines, errors, tags in code.      |
+| `yellow`         | likewise                                   | Warnings, types in code.                  |
+| `blue`           | likewise                                   | Functions in code.                        |
+| `orange`         | likewise                                   | Numbers in code.                          |
+| `purple`         | likewise                                   | Keywords in code.                         |
+| `teal`           | likewise                                   | Escapes in code.                          |
+| `radius`         | `6` (a number from 0 to 12)                | Corner rounding of buttons and rows, in points. |
+
+Whether a side counts as dark is decided by how dark its `panel` is, not by the
+section's name.
+
+Colours can be written as `"#rgb"`, `"#rrggbb"` (an `#rrggbbaa` alpha is
+ignored), `"rgb(30 102 245)"`, `"hsl(220 91% 54%)"` or
+`"oklch(0.55 0.2 260)"`.
+
+The **Accent colour** setting still applies over a theme file's accent, as it
+does for every theme.
+
+### `[background]`
+
+| Key            | Type                              | Default                       | Meaning |
+|----------------|-----------------------------------|-------------------------------|---------|
+| `type`         | `"none"`, `"image"` or `"water"`  | `"image"` if `image` is set, otherwise `"none"` | What is drawn behind the panels. |
+| `image`        | text: a file in the theme's folder | required for `"image"`       | The picture. |
+| `fit`          | `"cover"` or `"contain"`          | `"cover"`                     | `cover` fills the window and crops the picture's edges; `contain` shows all of it, centred, with the shell colour around it. |
+| `scrim`        | number, 0 to 0.9                  | `0.15`                        | How much of the shell colour is laid over the background and character, to quieten them. |
+| `animate`      | `true` or `false`                 | `true`                        | Water only: whether it moves. |
+| `water_top`    | colour                            | `"#0ef0fc"`                   | Water only: just under the surface. |
+| `water_bottom` | colour                            | `"#0003ad"`                   | Water only: the depths. |
+| `water_light`  | colour                            | `"#8ffaff"`                   | Water only: the ripples of light. |
+
+The water moves at a few frames a second while the window has focus, and stands
+still when it is in the background or minimised, so it costs next to nothing.
+
+### `[character]`
+
+A picture (a person, a mascot, a plant) standing on the bottom edge of the
+window, over the background and under the panels.
+
+| Key        | Type                                | Default    | Meaning |
+|------------|-------------------------------------|------------|---------|
+| `image`    | text: a file in the theme's folder  | required   | SVG or PNG with a transparent background (JPEG and WebP work too, but have no transparency). |
+| `position` | `"left"`, `"center"` or `"right"`   | `"right"`  | Where along the bottom edge it stands. |
+| `height`   | number, 0.2 to 1                    | `0.85`     | Its height as a share of the window's. It's never wider than half the window. |
+| `opacity`  | number, 0.1 to 1                    | `1`        | How solid it is. |
+
+### `[panels]`
+
+| Key       | Type             | Default | Meaning |
+|-----------|------------------|---------|---------|
+| `opacity` | number, 0.5 to 1 | `0.85`  | How solid the title bar, sidebar, editor and terminal are over the background. `1` is solid. Ignored when there's no background or character. |
+
+Menus, popups and dialogs are always solid.
+
+## Showcase
+
+**Settings > Appearance > Showcase** makes the panels nearly clear, to show the
+background off. It is shared by every window and applies to whichever theme has
+a background.
+
+Neither `opacity` nor Showcase can make text hard to read: Feather looks at the
+background's colours (after the scrim) and keeps the panels at least solid
+enough for `text` to have a 4.5:1 contrast and `text_secondary` 3:1 over most
+of it. A bright background under a dark theme, or a dark one under a light
+theme, keeps the panels more solid than asked.
+
+## Pictures
+
+| | Backgrounds | Characters |
+|---|---|---|
+| Formats | PNG, JPEG, WebP, GIF (first frame), BMP, SVG | SVG or PNG, with transparency |
+| Largest file | 20 MB (SVG: 5 MB) | 20 MB (SVG: 5 MB) |
+| Largest size | 8192 pixels on a side | 8192 pixels on a side |
+| Recommended | 2560 × 1440 (16:9), or larger for 4K screens | about 1200–1600 pixels tall |
+| Kept at most | 3840 pixels on the longer side | 2048 pixels on the longer side |
+
+Picture names are relative to the theme's folder and can be in a subfolder
+(`"pictures/bg.png"`), but can't start at a drive or go up with `..`. SVGs are
+drawn without access to other files, so embed anything they use. Pictures are
+decoded away from the window, and only for the theme in use.
+
+## Keeping text readable
+
+- Keep `text` on `panel` at 7:1 or more and `text_secondary` at 4.5:1 or more.
+  Feather warns below 4.5:1.
+- A dark theme wants a background whose busy, bright parts are small; a light
+  theme wants a pale one. A big highlight right where the sidebar is makes
+  Feather keep the panels solid.
+- Raise `scrim` (0.3 to 0.5) to calm a busy picture rather than lowering the
+  panels' opacity.
+- Put a character on the side away from the sidebar (`"right"`), where there's
+  usually code rather than lists of names.
+
+## When something is wrong
+
+Problems show in **Settings > Appearance**, under the themes, in a **Theme
+files** box, by folder:
+
+- **not loaded**: the manifest can't be used (bad TOML, a missing `name`,
+  `panel` or `text`, a colour Feather can't read, a value of the wrong type).
+  The message says which line or setting. If the theme loaded before, Feather
+  keeps showing that version until the file is fixed.
+- **picture**: a picture is missing, too big, or can't be read. The theme loads
+  without it.
+- **check**: the theme loaded, but something deserves a look: a setting
+  Feather doesn't know (a typo?), a number outside its range (Feather uses the
+  nearest allowed value), or text that's hard to read on its panel.
+
+Feather reads the folder again about half a second after it stops changing, so
+saving through a temporary file, or writing several files one after another, is
+fine.

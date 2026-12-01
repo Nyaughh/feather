@@ -23,8 +23,10 @@ A fast, minimal desktop app for browsing a repository and handling everyday git.
   terminals and git view. The File menu at the top left opens a new window, a
   folder, a file or a recent folder, and Close Folder goes back to the home
   screen and its list of recent folders.
-- **Themes**: eight built in, each light and dark, and any tweakcn or shadcn/ui
+- **Themes**: nine built in, each light and dark, and any tweakcn or shadcn/ui
   theme can be pasted in. Plus accent colour, font size, line wrap and indentation.
+  A theme can also be a folder of files with a background picture or animated
+  water behind see-through panels; see [Theme files](#theme-files).
 - **Blame**: who last changed the current line, beside the line and in the status
   bar. It can be turned off in Settings.
 - **Updates**: Feather checks for new releases and can install them itself.
@@ -116,6 +118,27 @@ paths to windows of the same program file, so one built from source and an
 installed Feather keep to their own windows. Debug builds stay attached to the
 terminal instead of returning to the prompt, so their output stays visible.
 
+## Theme files
+
+Besides the built-in themes and ones pasted in from tweakcn, a theme can be a
+folder with a `theme.toml` in it: its colours, and optionally a background (a
+picture, or Feather's animated water), a character standing in front of it, and
+how see-through the panels are. **Settings > Appearance > Open themes folder**
+shows where these folders go. Feather notices new and changed themes while it
+runs, in every window, and lists anything wrong with them under the themes in
+Settings. The **Showcase** switch there makes the panels nearly clear to show a
+background off, while keeping text readable.
+
+Deep Water, one of the built-in themes, is written this way. The format is
+described in full in [docs/themes.md](docs/themes.md).
+
+An AI agent can make one for you. **Copy for agents**, next to Open themes
+folder in Settings (and on the website), copies a set of instructions
+([docs/theme-agent-prompt.md](docs/theme-agent-prompt.md)) that you can paste
+into Claude, ChatGPT, Codex or any other agent before describing the theme you
+want. They cover where the files go, the whole format and how to check the
+result, and work whether or not the agent can write files itself.
+
 ## Shortcuts
 
 `Ctrl` is `Cmd` on macOS.
@@ -154,6 +177,9 @@ terminal instead of returning to the prompt, so their output stays visible.
 | `ui/`         | Drawing: title bar, sidebar, editor and diffs, settings, widgets.    |
 | `theme.rs`    | The current colors, fonts and metrics.                               |
 | `themes.rs`   | The built-in themes, and importing one from tweakcn / shadcn CSS.    |
+| `theme_files.rs` | Themes as folders of files: reading them, and watching the folder. |
+| `backdrop.rs` | A theme's background and character, and how clear the panels are.   |
+| `water.rs`    | The animated water background.                                       |
 | `terminal.rs` | Shells running in pseudo-terminals, and their screen state.          |
 | `images.rs`   | Finds and decodes every image shown, including README badges.        |
 | `markdown.rs` | Turns the HTML in a README into Markdown the viewer can show.        |
