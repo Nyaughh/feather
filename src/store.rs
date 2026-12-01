@@ -96,7 +96,7 @@ impl Store {
     /// The settings file in its usual place, with the older place to move
     /// settings over from.
     pub fn open_default() -> (Self, Settings) {
-        let dir = eframe::storage_dir("feather");
+        let dir = crate::paths::data_dir();
         Self::open(
             dir.as_ref().map(|d| d.join(FILE_NAME)),
             dir.as_ref().map(|d| d.join(LEGACY_FILE_NAME)),
@@ -442,7 +442,7 @@ fn merge(
 /// can't be taken at all, no window is: they all leave the file alone.
 pub fn claim_window_state() -> bool {
     static HELD: OnceLock<File> = OnceLock::new();
-    let Some(dir) = eframe::storage_dir("feather") else {
+    let Some(dir) = crate::paths::data_dir() else {
         return false;
     };
     match claim(&dir.join("app.ron.lock")) {
@@ -454,7 +454,7 @@ pub fn claim_window_state() -> bool {
 /// For the other windows: a file in place of `app.ron` that they never
 /// write, so they start without its saved window place.
 pub fn spare_window_state() -> Option<PathBuf> {
-    eframe::storage_dir("feather").map(|dir| dir.join("window.ron"))
+    crate::paths::data_dir().map(|dir| dir.join("window.ron"))
 }
 
 enum Claim {

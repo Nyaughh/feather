@@ -484,7 +484,11 @@ fn own_exe() -> Option<PathBuf> {
 }
 
 /// Where the windows' entries live. Only this user can read it.
-fn registry_dir() -> Option<PathBuf> {
+pub(crate) fn registry_dir() -> Option<PathBuf> {
+    crate::paths::instances_dir(system_registry_dir)
+}
+
+fn system_registry_dir() -> Option<PathBuf> {
     let var = |name| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())

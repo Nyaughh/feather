@@ -79,7 +79,7 @@ const BUNDLED: &str = include_str!("../assets/themes/deep-water/theme.toml");
 
 /// Where theme folders go: `themes` beside the settings file.
 pub fn themes_dir() -> Option<PathBuf> {
-    eframe::storage_dir("feather").map(|dir| dir.join("themes"))
+    crate::paths::data_dir().map(|dir| dir.join("themes"))
 }
 
 // ── What a theme file describes ────────────────────────────────────────────

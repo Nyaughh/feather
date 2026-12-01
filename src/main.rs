@@ -13,6 +13,7 @@ mod instance;
 mod markdown;
 #[cfg(test)]
 mod offscreen;
+mod paths;
 mod safe_fs;
 mod settings;
 mod shell_command;
@@ -123,7 +124,7 @@ fn run(startup: app::Startup) -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         persist_window: owner,
         persistence_path: if owner {
-            None
+            paths::data_dir().map(|dir| dir.join("app.ron"))
         } else {
             store::spare_window_state()
         },

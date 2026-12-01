@@ -118,6 +118,18 @@ paths to windows of the same program file, so one built from source and an
 installed Feather keep to their own windows. Debug builds stay attached to the
 terminal instead of returning to the prompt, so their output stays visible.
 
+To run a build without touching your own settings, set `FEATHER_DATA_DIR` to
+a folder. Everything Feather keeps per user then goes there: `settings.json`,
+eframe's saved window state (`app.ron`), the themes folder, and the registry
+its windows use to find each other, so it also keeps to its own windows.
+
+```sh
+FEATHER_DATA_DIR=/tmp/feather-try cargo run --release
+```
+
+(On Windows, changing `APPDATA` isn't enough: Feather asks Windows where that
+folder is rather than reading the variable.)
+
 ## Theme files
 
 Besides the built-in themes and ones pasted in from tweakcn, a theme can be a
