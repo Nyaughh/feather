@@ -897,14 +897,42 @@ mod tests {
 
     /// One frame, with nothing to draw it on.
     fn run_pass(ctx: &egui::Context, show: impl FnMut(&mut egui::Ui)) {
-        ctx.run_ui(egui::RawInput::default(), show)
-            .textures_delta
-            .clear();
+        // Tall enough that no image is scrolled out of sight.
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1200.0, 20000.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input, show).textures_delta.clear();
+    }
+
+    /// Whether an image whose address ends with `wanted` has been shown and
+    /// is no longer loading.
+    fn settled(loader: &Loader, wanted: &str) -> bool {
+        let raster = loader
+            .rasters
+            .lock()
+            .iter()
+            .any(|(uri, raster)| uri.ends_with(wanted) && !matches!(raster, Raster::Decoding));
+        raster
+            || loader
+                .vectors
+                .lock()
+                .keys()
+                .any(|(uri, _)| uri.ends_with(wanted))
     }
 
     /// Shows `markdown` as the app does, for a document in `folder`, until
-    /// every image in it has loaded or failed.
-    fn show_markdown(ctx: &egui::Context, loader: &Loader, folder: &Path, markdown: &str) {
+    /// the images whose addresses end with `wanted` have loaded or failed.
+    fn show_markdown(
+        ctx: &egui::Context,
+        loader: &Loader,
+        folder: &Path,
+        markdown: &str,
+        wanted: &[&str],
+    ) {
         let prepared = crate::markdown::prepare(markdown).into_owned();
         let mut cache = egui_commonmark::CommonMarkCache::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -915,10 +943,17 @@ mod tests {
                     .max_image_width(Some(780))
                     .show(ui, &mut cache, &prepared);
             });
-            if !ctx.has_pending_images() && !loader.rasters.lock().is_empty() {
+            let missing: Vec<_> = wanted
+                .iter()
+                .filter(|wanted| !settled(loader, wanted))
+                .collect();
+            if missing.is_empty() && !ctx.has_pending_images() {
                 return;
             }
-            assert!(std::time::Instant::now() < deadline, "images never loaded");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never shown: {missing:?}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -954,34 +989,30 @@ mod tests {
 
 ![vector](../assets/d.svg)
 ";
-        show_markdown(&ctx, &loader, &root.join("docs"), guide);
+        let wanted = [
+            "docs/./shots/a.png",
+            "docs/shots/a.png",
+            "docs//assets/b.gif",
+            "docs/../assets/c.webp",
+            "docs/shots/a.png?raw=true",
+            "docs/shots/my%20pic.bmp",
+            "docs/shots/my pic.bmp",
+            "blob/main/assets/e.jpg",
+            "docs/shots/a.png#feather:w=40",
+            "docs/../assets/d.svg",
+        ];
+        show_markdown(&ctx, &loader, &root.join("docs"), guide, &wanted);
 
-        let rasters = loader.rasters.lock();
-        let failed: Vec<_> = rasters
+        // Every one was drawn, none is the "Image unavailable" note.
+        let failed: Vec<_> = loader
+            .rasters
+            .lock()
             .iter()
             .filter(|(_, raster)| !matches!(raster, Raster::Ready(_)))
             .map(|(uri, _)| uri.clone())
             .collect();
         assert!(failed.is_empty(), "did not load: {failed:?}");
-        let loaded: Vec<_> = rasters.keys().cloned().collect();
-        for expected in [
-            "./shots/a.png",
-            "docs/shots/a.png",
-            "/assets/b.gif",
-            "../assets/c.webp",
-            "shots/a.png?raw=true",
-            "shots/my%20pic.bmp",
-            "shots/my pic.bmp",
-            "assets/e.jpg",
-            "shots/a.png#feather:w=40",
-        ] {
-            assert!(
-                loaded.iter().any(|uri| uri.ends_with(expected)),
-                "{expected} not shown: {loaded:?}"
-            );
-        }
-        assert!(!loader.vectors.lock().is_empty(), "the SVG was not drawn");
-        drop(rasters);
+        assert!(loader.placeholders.lock().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -992,7 +1023,7 @@ mod tests {
         assert!(readme.contains("](site/shots/diff.webp)"));
         let (ctx, loader) = headless();
         loader.set_repository(root, Some("Nyaughh/feather".to_owned()));
-        show_markdown(&ctx, &loader, root, &readme);
+        show_markdown(&ctx, &loader, root, &readme, &["site/shots/diff.webp"]);
         let rasters = loader.rasters.lock();
         let shot = rasters
             .iter()
