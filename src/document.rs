@@ -102,7 +102,7 @@ pub struct LoadedFile {
 impl LoadedFile {
     /// The URI egui's image loaders know this file by.
     pub fn uri(&self) -> String {
-        format!("file://{}", self.path.display())
+        crate::images::file_uri(&self.path)
     }
 }
 

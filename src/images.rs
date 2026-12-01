@@ -48,6 +48,109 @@ fn wanted_size(uri: &str) -> (&str, Option<u32>, Option<u32>) {
     (address, width, height)
 }
 
+/// Installs egui's image loaders with Feather's in front of them, and returns
+/// Feather's so it can be told which repository is open.
+pub fn install(ctx: &egui::Context) -> Arc<Loader> {
+    egui_extras::install_image_loaders(ctx);
+    // Added last, so every image comes to it first.
+    let loader = Arc::new(Loader::new());
+    ctx.add_image_loader(loader.clone());
+    loader
+}
+
+/// The `file://` address of `path`, in the form egui's file loader reads.
+///
+/// On Windows that is `file:///C:/dir/a.png`, or `file://server/share/a.png`
+/// for a network share. `format!("file://{}", path.display())` gives
+/// `file://C:\dir\a.png` there, which the loader takes for a share on a server
+/// called "C:", so the image never loads.
+pub fn file_uri(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        windows_file_uri(&path)
+    } else {
+        format!("file://{}", escape(&path))
+    }
+}
+
+/// The address relative links in a document in `dir` are put after.
+pub fn folder_uri(dir: &Path) -> String {
+    let mut uri = file_uri(dir);
+    if !uri.ends_with('/') {
+        uri.push('/');
+    }
+    uri
+}
+
+/// [`file_uri`] for a Windows path. Not behind `cfg(windows)`, so that it is
+/// tested everywhere.
+fn windows_file_uri(path: &str) -> String {
+    format!("file://{}", windows_uri_path_from(path, escape))
+}
+
+/// The part after `file://` of a Windows path's address, with each part of
+/// the path passed through `escape`.
+fn windows_uri_path_from(path: &str, escape: fn(&str) -> String) -> String {
+    let path = path.replace('\\', "/");
+    // `\\?\C:\dir` and `\\?\UNC\server\share`, as `canonicalize` gives them.
+    let path = match path.strip_prefix("//?/") {
+        Some(rest) => match rest.strip_prefix("UNC/") {
+            Some(share) => format!("//{share}"),
+            None => rest.to_owned(),
+        },
+        None => path,
+    };
+    match path.strip_prefix("//") {
+        // A network share: the server is the address's host.
+        Some(share) => escape(share),
+        None => format!("/{}", escape(path.trim_start_matches('/'))),
+    }
+}
+
+/// Whether what follows `file://` is a bare Windows path, `C:\dir\a.png` or
+/// `\\server\share\a.png`, rather than the address of one.
+fn is_bare_windows_path(path: &str) -> bool {
+    path.contains('\\') || path.as_bytes().get(1) == Some(&b':')
+}
+
+/// Escapes what would otherwise be read as part of the address rather than
+/// the path. egui's file loader decodes these when the path as written is not
+/// there.
+fn escape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether the file a `file://` address names is there, looked for the way
+/// egui's file loader looks: as written, then percent-decoded. `path` is what
+/// follows the scheme.
+fn file_exists(path: &str) -> bool {
+    let to_path = |path: &str| {
+        PathBuf::from(if cfg!(windows) {
+            windows_uri_path(path)
+        } else {
+            path.to_owned()
+        })
+    };
+    to_path(path).exists() || to_path(&percent_decode(path)).exists()
+}
+
+/// The Windows path a `file://` address names, as egui's file loader reads it.
+fn windows_uri_path(path: &str) -> String {
+    match path.strip_prefix('/') {
+        Some(local) => local.to_owned(),
+        None => format!("//{path}"),
+    }
+}
+
 /// What addresses are resolved against: the open repository.
 #[derive(Default)]
 struct Scope {
@@ -60,7 +163,7 @@ impl Scope {
     /// Turns the address a document gave into one that can be fetched.
     fn resolve(&self, uri: &str) -> String {
         if let Some(path) = uri.strip_prefix("file://") {
-            return format!("file://{}", self.local(path));
+            return self.local(path);
         }
         if let Some(found) = self.github_file(uri) {
             return found;
@@ -68,21 +171,31 @@ impl Scope {
         uri.to_owned()
     }
 
+    /// `path` is the part of a `file://` address after the scheme.
     fn local(&self, path: &str) -> String {
-        // "?raw=true" and the like mean something to GitHub, not to a disk.
-        let path = if Path::new(path).exists() {
-            path
+        // `format!("file://{}", path.display())` gives these, and egui would
+        // read `C:\dir` as a network share. Left unescaped, so "?raw=true"
+        // after one is still dropped below.
+        let bare;
+        let path = if cfg!(windows) && is_bare_windows_path(path) {
+            bare = windows_uri_path_from(path, str::to_owned);
+            bare.as_str()
         } else {
-            path.split(['?', '#']).next().unwrap_or(path)
+            path
         };
+        if file_exists(path) {
+            return format!("file://{path}");
+        }
+        // "?raw=true" and the like mean something to GitHub, not to a disk.
+        let path = path.split(['?', '#']).next().unwrap_or(path);
         // The viewer puts the document's folder in front of every relative
         // address, so one that began with "/" now has "//" in it. GitHub reads
         // those from the top of the repository.
         match path.split_once("//") {
             Some((_, rest)) if !self.root.as_os_str().is_empty() => {
-                self.root.join(rest).display().to_string()
+                file_uri(&self.root.join(percent_decode(rest).as_ref()))
             }
-            _ => path.to_owned(),
+            _ => format!("file://{path}"),
         }
     }
 
@@ -118,7 +231,7 @@ impl Scope {
                 let decoded = percent_decode(shorter);
                 let file = self.root.join(decoded.as_ref());
                 if file.is_file() {
-                    return Some(format!("file://{}", file.display()));
+                    return Some(file_uri(&file));
                 }
                 candidate = shorter;
             }
@@ -397,6 +510,13 @@ impl ImageLoader for Loader {
         self.vectors.lock().clear();
     }
 
+    fn has_pending(&self) -> bool {
+        self.rasters
+            .lock()
+            .values()
+            .any(|raster| matches!(raster, Raster::Decoding))
+    }
+
     fn byte_size(&self) -> usize {
         let size = |image: &ColorImage| image.pixels.len() * size_of::<egui::Color32>();
         let rasters: usize = self
@@ -474,24 +594,49 @@ mod tests {
             root: dir.clone(),
             github: Some("nyaughh/feather".to_owned()),
         };
-        // Windows joins paths with a backslash and opens either kind, so the
-        // two are the same address there.
-        let root = dir.display().to_string();
-        let file = |rel: &str| format!("file://{root}/{rel}").replace('\\', "/");
-        let resolve = |uri: &str| scope.resolve(uri).replace('\\', "/");
+        // Compared exactly: egui's file loader cannot read every spelling of
+        // a path (on Windows, `file://C:\x` is a network share).
+        let root = folder_uri(&dir);
+        let file = |rel: &str| format!("{root}{rel}");
+        let resolve = |uri: &str| scope.resolve(uri);
 
         // Plain relative paths are left alone.
         assert_eq!(resolve(&file("docs/logo.png")), file("docs/logo.png"));
+        assert_eq!(
+            resolve(&file("docs/my shots/a.png")),
+            file("docs/my shots/a.png")
+        );
+        assert_eq!(
+            resolve(&file("docs/my%20shots/a.png")),
+            file("docs/my%20shots/a.png")
+        );
         // Query strings are dropped.
         assert_eq!(
             resolve(&file("docs/logo.png?raw=true")),
             file("docs/logo.png")
         );
         // "/docs/logo.png" written in docs/guide.md means the repository's docs folder.
+        assert_eq!(resolve(&file("docs//docs/logo.png")), file("docs/logo.png"));
         assert_eq!(
-            resolve(&format!("file://{root}/docs//docs/logo.png")),
-            file("docs/logo.png")
+            resolve(&file("docs//docs/my%20shots/a.png?raw=true")),
+            file("docs/my shots/a.png")
         );
+        // An address built from a bare Windows path still finds the file there.
+        if cfg!(windows) {
+            let bare = format!("file://{}", dir.display());
+            assert_eq!(
+                resolve(&format!(r"{bare}\docs\logo.png")),
+                file("docs/logo.png")
+            );
+            assert_eq!(
+                resolve(&format!(r"{bare}\docs/logo.png?raw=true")),
+                file("docs/logo.png")
+            );
+            assert_eq!(
+                resolve(&format!(r"{bare}\docs//docs/logo.png")),
+                file("docs/logo.png")
+            );
+        }
         // Links to this repository on GitHub come from disk, whatever the branch.
         for link in [
             "https://github.com/Nyaughh/feather/blob/main/docs/logo.png",
@@ -557,5 +702,360 @@ mod tests {
         let image = decode(gif, None, None, 1.0, 8192).expect("valid gif");
         assert_eq!(image.size, [1, 1]);
         assert!(decode(b"<html>Not found</html>", None, None, 1.0, 8192).is_err());
+    }
+
+    #[test]
+    fn file_uris_are_ones_egui_reads() {
+        // Windows paths, as `display()` and `canonicalize` give them.
+        let cases = [
+            (
+                r"C:\Users\a\repo\x.png",
+                "file:///C:/Users/a/repo/x.png",
+                "C:/Users/a/repo/x.png",
+            ),
+            (
+                r"\\?\C:\Users\a\x.png",
+                "file:///C:/Users/a/x.png",
+                "C:/Users/a/x.png",
+            ),
+            (
+                r"\\server\share\x.png",
+                "file://server/share/x.png",
+                "//server/share/x.png",
+            ),
+            (
+                r"\\?\UNC\server\share\x.png",
+                "file://server/share/x.png",
+                "//server/share/x.png",
+            ),
+            (
+                r"C:\a b\#1 100%.png",
+                "file:///C:/a b/%231 100%25.png",
+                "C:/a b/#1 100%.png",
+            ),
+        ];
+        for (path, uri, read_back) in cases {
+            assert_eq!(windows_file_uri(path), uri, "{path}");
+            // egui's file loader reads it back as the same file.
+            let rest = uri.strip_prefix("file://").unwrap();
+            assert_eq!(windows_uri_path(&percent_decode(rest)), read_back, "{uri}");
+        }
+        assert!(is_bare_windows_path(r"C:\x.png"));
+        assert!(is_bare_windows_path("C:/x.png"));
+        assert!(is_bare_windows_path(r"\\server\share\x.png"));
+        assert!(!is_bare_windows_path("/C:/x.png"));
+        assert!(!is_bare_windows_path("server/share/x.png"));
+        assert!(!is_bare_windows_path("/home/a/x.png"));
+
+        if cfg!(windows) {
+            assert_eq!(file_uri(Path::new(r"C:\repo\docs")), "file:///C:/repo/docs");
+            assert_eq!(
+                folder_uri(Path::new(r"\\?\C:\repo\docs")),
+                "file:///C:/repo/docs/"
+            );
+        } else {
+            assert_eq!(
+                file_uri(Path::new("/home/a b/#1 100%.png")),
+                "file:///home/a b/%231 100%25.png"
+            );
+            assert_eq!(
+                folder_uri(Path::new("/home/a/docs")),
+                "file:///home/a/docs/"
+            );
+            assert_eq!(folder_uri(Path::new("/")), "file:///");
+        }
+    }
+
+    /// egui set up as the app sets it up, without a window.
+    fn headless() -> (egui::Context, Arc<Loader>) {
+        let ctx = egui::Context::default();
+        let loader = install(&ctx);
+        (ctx, loader)
+    }
+
+    /// Loads `uri` as an `egui::Image` would, waiting for it to be read and decoded.
+    fn load(ctx: &egui::Context, uri: &str) -> Arc<ColorImage> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match ctx.try_load_image(uri, SizeHint::default()) {
+                Ok(ImagePoll::Ready { image }) => return image,
+                Ok(ImagePoll::Pending { .. }) => {
+                    assert!(std::time::Instant::now() < deadline, "{uri} never loaded");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => panic!("{uri}: {error}"),
+            }
+        }
+    }
+
+    /// Whether `image` is the "Image unavailable" note rather than the picture.
+    fn is_placeholder(loader: &Loader, image: &Arc<ColorImage>) -> bool {
+        loader
+            .placeholders
+            .lock()
+            .values()
+            .any(|placeholder| Arc::ptr_eq(placeholder, image))
+    }
+
+    /// A folder to write test images into, with characters in its name that
+    /// an address has to escape.
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("feather {name} #1 100% {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const COLOUR: [u8; 4] = [200, 40, 40, 255];
+
+    fn write_image(path: &Path, format: image::ImageFormat) {
+        let picture = image::RgbaImage::from_pixel(6, 4, image::Rgba(COLOUR));
+        let picture = match format {
+            // These two have no alpha channel.
+            image::ImageFormat::Jpeg | image::ImageFormat::Bmp => {
+                image::DynamicImage::from(image::DynamicImage::ImageRgba8(picture).to_rgb8())
+            }
+            _ => image::DynamicImage::ImageRgba8(picture),
+        };
+        picture.save_with_format(path, format).unwrap();
+    }
+
+    const SQUARE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"><rect width="6" height="4" fill="#c82828"/></svg>"##;
+
+    fn assert_picture(loader: &Loader, image: &Arc<ColorImage>, what: &str) {
+        assert!(!is_placeholder(loader, image), "{what} did not load");
+        assert_eq!(image.size, [6, 4], "{what}");
+        let pixel = image.pixels[image.width() + 1].to_srgba_unmultiplied();
+        for (got, want) in pixel.iter().zip(COLOUR) {
+            // JPEG is lossy.
+            assert!(got.abs_diff(want) <= 12, "{what}: {pixel:?}");
+        }
+    }
+
+    #[test]
+    fn every_format_loads_from_disk_through_egui() {
+        use image::ImageFormat;
+        let dir = scratch("formats");
+        let (ctx, loader) = headless();
+        for (name, format) in [
+            ("a.png", ImageFormat::Png),
+            ("a.jpg", ImageFormat::Jpeg),
+            ("a.jpeg", ImageFormat::Jpeg),
+            ("a.gif", ImageFormat::Gif),
+            ("a.webp", ImageFormat::WebP),
+            ("a.bmp", ImageFormat::Bmp),
+            ("a.ico", ImageFormat::Ico),
+            ("UPPER.PNG", ImageFormat::Png),
+        ] {
+            let path = dir.join(name);
+            write_image(&path, format);
+            assert!(crate::document::is_image(name), "{name}");
+            // The address the file view shows it by.
+            let file = crate::document::load(&path, name);
+            assert!(matches!(file.body, crate::document::Body::Image), "{name}");
+            let image = load(&ctx, &file.uri());
+            assert_picture(&loader, &image, name);
+            // An address built by hand the old way works too.
+            let image = load(&ctx, &format!("file://{}", path.display()));
+            assert_picture(&loader, &image, &format!("{name} (bare path)"));
+        }
+        // egui puts a frame number after anything that could be animated.
+        let image = load(&ctx, &format!("{}#0", file_uri(&dir.join("a.gif"))));
+        assert_picture(&loader, &image, "a.gif#0");
+
+        let svg = dir.join("a.svg");
+        std::fs::write(&svg, SQUARE).unwrap();
+        let image = load(&ctx, &file_uri(&svg));
+        assert_picture(&loader, &image, "a.svg");
+
+        // A file that is not there, or not a picture, is the quiet note.
+        let missing = load(&ctx, &file_uri(&dir.join("missing.png")));
+        assert!(is_placeholder(&loader, &missing));
+        std::fs::write(dir.join("junk.png"), b"<html>Not found</html>").unwrap();
+        let junk = load(&ctx, &file_uri(&dir.join("junk.png")));
+        assert!(is_placeholder(&loader, &junk));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn feathers_loader_is_installed_in_front_of_eguis() {
+        let (ctx, loader) = headless();
+        assert!(ctx.is_loader_installed(egui_extras::loaders::file_loader::FileLoader::ID));
+        assert!(ctx.is_loader_installed(egui_extras::loaders::http_loader::EhttpLoader::ID));
+        assert!(ctx.is_loader_installed(loader.id()));
+        // egui tries the last one added first.
+        let loaders = ctx.loaders();
+        let images = loaders.image.lock();
+        assert_eq!(images.last().map(|l| l.id()), Some(loader.id()));
+        drop(images);
+        // egui's own loaders would report an error here; Feather's comes
+        // first and draws the note instead.
+        let image = load(&ctx, "file:///nowhere/at/all.png");
+        assert!(is_placeholder(&loader, &image));
+    }
+
+    /// One frame, with nothing to draw it on.
+    fn run_pass(ctx: &egui::Context, show: impl FnMut(&mut egui::Ui)) {
+        ctx.run_ui(egui::RawInput::default(), show)
+            .textures_delta
+            .clear();
+    }
+
+    /// Shows `markdown` as the app does, for a document in `folder`, until
+    /// every image in it has loaded or failed.
+    fn show_markdown(ctx: &egui::Context, loader: &Loader, folder: &Path, markdown: &str) {
+        let prepared = crate::markdown::prepare(markdown).into_owned();
+        let mut cache = egui_commonmark::CommonMarkCache::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            run_pass(ctx, |ui| {
+                egui_commonmark::CommonMarkViewer::new()
+                    .default_implicit_uri_scheme(folder_uri(folder))
+                    .max_image_width(Some(780))
+                    .show(ui, &mut cache, &prepared);
+            });
+            if !ctx.has_pending_images() && !loader.rasters.lock().is_empty() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "images never loaded");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn markdown_images_load_from_every_kind_of_address() {
+        use image::ImageFormat;
+        let root = scratch("markdown");
+        std::fs::create_dir_all(root.join("docs/shots")).unwrap();
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        write_image(&root.join("docs/shots/a.png"), ImageFormat::Png);
+        write_image(&root.join("docs/shots/my pic.bmp"), ImageFormat::Bmp);
+        write_image(&root.join("assets/b.gif"), ImageFormat::Gif);
+        write_image(&root.join("assets/c.webp"), ImageFormat::WebP);
+        write_image(&root.join("assets/e.jpg"), ImageFormat::Jpeg);
+        std::fs::write(root.join("assets/d.svg"), SQUARE).unwrap();
+
+        let (ctx, loader) = headless();
+        loader.set_repository(&root, Some("Nyaughh/feather".to_owned()));
+        // docs/guide.md
+        let guide = "\
+![relative](./shots/a.png)
+![plain](shots/a.png)
+![from the root](/assets/b.gif)
+![parent](../assets/c.webp)
+![raw](shots/a.png?raw=true)
+![escaped space](shots/my%20pic.bmp)
+![space](<shots/my pic.bmp>)
+![github page](https://github.com/Nyaughh/feather/blob/main/assets/e.jpg)
+
+<img src=\"shots/a.png\" width=\"40\">
+<p align=\"center\"><img src=\"../assets/c.webp\" alt=\"logo\"></p>
+
+![vector](../assets/d.svg)
+";
+        show_markdown(&ctx, &loader, &root.join("docs"), guide);
+
+        let rasters = loader.rasters.lock();
+        let failed: Vec<_> = rasters
+            .iter()
+            .filter(|(_, raster)| !matches!(raster, Raster::Ready(_)))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        assert!(failed.is_empty(), "did not load: {failed:?}");
+        let loaded: Vec<_> = rasters.keys().cloned().collect();
+        for expected in [
+            "./shots/a.png",
+            "docs/shots/a.png",
+            "/assets/b.gif",
+            "../assets/c.webp",
+            "shots/a.png?raw=true",
+            "shots/my%20pic.bmp",
+            "shots/my pic.bmp",
+            "assets/e.jpg",
+            "shots/a.png#feather:w=40",
+        ] {
+            assert!(
+                loaded.iter().any(|uri| uri.ends_with(expected)),
+                "{expected} not shown: {loaded:?}"
+            );
+        }
+        assert!(!loader.vectors.lock().is_empty(), "the SVG was not drawn");
+        drop(rasters);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn this_repositorys_readme_shows_its_screenshot() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        assert!(readme.contains("](site/shots/diff.webp)"));
+        let (ctx, loader) = headless();
+        loader.set_repository(root, Some("Nyaughh/feather".to_owned()));
+        show_markdown(&ctx, &loader, root, &readme);
+        let rasters = loader.rasters.lock();
+        let shot = rasters
+            .iter()
+            .find(|(uri, _)| uri.ends_with("site/shots/diff.webp"))
+            .map(|(_, raster)| raster);
+        match shot {
+            Some(Raster::Ready(image)) => assert!(image.size[0] > 1000, "{:?}", image.size),
+            _ => panic!("the README's screenshot did not load"),
+        }
+    }
+
+    #[test]
+    fn the_welcome_logo_loads() {
+        let (ctx, loader) = headless();
+        let logo = egui::Image::new(egui::include_image!("../assets/brand/icon-48.svg"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let mut size = None;
+            run_pass(&ctx, |ui| {
+                if let Ok(egui::load::TexturePoll::Ready { texture }) =
+                    logo.load_for_size(ui.ctx(), Vec2::splat(44.0))
+                {
+                    size = Some(texture.size);
+                }
+            });
+            if let Some(size) = size {
+                assert!(size.x >= 44.0 && size.y >= 44.0, "{size:?}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the logo never loaded"
+            );
+        }
+        assert!(
+            loader.placeholders.lock().is_empty(),
+            "the logo was the note"
+        );
+        assert!(!loader.vectors.lock().is_empty());
+    }
+
+    #[test]
+    fn the_repositorys_own_assets_load() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (ctx, loader) = headless();
+        for rel in [
+            "assets/icon.png",
+            "assets/icon.ico",
+            "assets/brand/og-base.png",
+            "site/shots/readme.webp",
+        ] {
+            let path = root.join(rel);
+            let image = load(&ctx, &file_uri(&path));
+            assert!(!is_placeholder(&loader, &image), "{rel}");
+            // As large as the GPU takes, which headless egui says is 2048.
+            let original = image::image_dimensions(&path).unwrap();
+            let max_side = ctx.input(|i| i.max_texture_side) as u32;
+            let ([w, h], _) = fit([original.0, original.1], None, None, 1.0, max_side);
+            assert_eq!(image.size, [w as usize, h as usize], "{rel}");
+        }
+        for rel in ["assets/brand/icon.svg", "assets/brand/feather-black.svg"] {
+            let image = load(&ctx, &file_uri(&root.join(rel)));
+            assert!(!is_placeholder(&loader, &image), "{rel}");
+        }
     }
 }
