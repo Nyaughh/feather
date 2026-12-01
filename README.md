@@ -134,14 +134,16 @@ folder is rather than reading the variable.)
 
 Besides the built-in themes and ones pasted in from tweakcn, a theme can be a
 folder with a `theme.toml` in it: its colours, and optionally a background (a
-picture, or Feather's animated water), a character standing in front of it, and
-how see-through the panels are. **Settings > Appearance > Open themes folder**
+picture, or Feather's animated water), your own character picture in front of
+it, and how see-through the panels are. **Settings > Appearance > Open themes folder**
 shows where these folders go. Feather notices new and changed themes while it
 runs, in every window, and lists anything wrong with them under the themes in
 Settings. The **Showcase** switch there makes the panels nearly clear to show a
 background off, while keeping text readable.
 
-Deep Water, one of the built-in themes, is written this way. The format is
+Persona, one of the built-in themes, is written this way: deep-blue animated
+water behind navy glass, with square corners. Its look is inspired by
+[Kueori/Persona-Theme](https://github.com/Kueori/Persona-Theme). The format is
 described in full in [docs/themes.md](docs/themes.md).
 
 An AI agent can make one for you. **Copy for agents**, next to Open themes

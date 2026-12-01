@@ -220,7 +220,7 @@ mod tests {
         assert!(!settings.showcase);
         // And a theme from a file is remembered like any other.
         let mut settings = settings;
-        settings.theme_name = "file:deep-sea".to_owned();
+        settings.theme_name = "file:night-harbour".to_owned();
         settings.showcase = true;
         let again: Settings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();

@@ -20,11 +20,14 @@ every open Feather window. Nobody needs to restart Feather.
   loaded").
 - Check every colour before you hand it over: quoted, in one of the formats
   below, and with the contrast described under "Keeping text readable".
-- Only use pictures the person gave you, ones you draw yourself as SVG, or
-  ones they confirm they have the right to use. Don't fetch images from the
-  web without asking.
-- SVGs you write must be self-contained: no links to other files or websites,
-  no scripts. Don't create symbolic links or shortcuts in the theme folder.
+- **Don't invent, draw or generate pictures**: no characters, mascots,
+  backgrounds or decorations of your own. Use only pictures the person gives
+  you (and has the right to use), and make one only if they explicitly ask
+  you to. Without a picture, leave `[character]` out and use the water or
+  colours alone; they look complete without one. Don't fetch images from the
+  web.
+- A picture you're given or asked to make must follow "Pictures" below. Don't
+  create symbolic links or shortcuts in the theme folder.
 - If the person's request is unclear (which mode, which colours, what
   picture), make a sensible choice, say what you chose, and offer to change it.
 
@@ -58,8 +61,8 @@ Each theme is one folder inside it:
 themes/
   ocean-glass/         the folder name; use lowercase-with-dashes
     theme.toml         required
-    background.jpg     optional pictures that theme.toml names
-    character.svg
+    background.jpg     optional: pictures the person supplied, that theme.toml names
+    character.png
 ```
 
 Folders whose names start with `.` are ignored, and so are files lying
@@ -142,7 +145,7 @@ dark depends on how dark its `panel` is, so `[dark]` needs a dark `panel` and
 
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
-| `type` | `"none"`, `"image"` or `"water"` | `"image"` when `image` is set, otherwise `"none"` | `"water"` is Feather's built-in animated underwater scene: a gradient, ripples of light, rising bubbles |
+| `type` | `"none"`, `"image"` or `"water"` | `"image"` when `image` is set, otherwise `"none"` | `"water"` is Feather's built-in animated underwater scene: a cyan-to-royal-blue gradient, ripples of light gathering under the surface, rising bubbles |
 | `image` | text: a file in the theme's folder | required for `"image"` | The picture |
 | `fit` | `"cover"` or `"contain"` | `"cover"` | `cover` fills the window and crops the edges; `contain` shows all of it, centred |
 | `scrim` | number, 0 to 0.9 | `0.15` | How much of the `shell` colour is laid over the background and character, to quieten them |
@@ -161,8 +164,11 @@ one that suits the mode the person uses most.
 
 ### `[character]` (optional)
 
-A picture (a person, a mascot, a plant) standing on the bottom edge of the
-window, in front of the background and behind the panels.
+An empty slot for **the person's own picture** (a person, a mascot, a
+plant) standing on the bottom edge of the window, in front of the background
+and behind the panels. Feather ships no characters, and you shouldn't make
+one: only add this section when the person gives you a picture, or explicitly
+asks you to make one. Point `image` at their file.
 
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
@@ -184,14 +190,17 @@ or right edge.
 |-----|------|---------|-------|
 | `opacity` | number, 0.5 to 1 | `0.85` | How solid the title bar, sidebar, editor and terminal are over the background; `1` is solid. Ignored when there's no background or character. |
 
-Menus, popups and dialogs are always solid. Feather also has a **Showcase**
-switch, in **Settings > Appearance** under the themes, that makes the panels
-nearly clear in every window, for whichever theme has a background. Neither it nor
-`opacity` can make text hard to read: Feather dims, with the `shell` colour,
-just the parts of the background and character that are too bright (or too
-dark) for the text, so `text` reaches 4.5:1 and `text_secondary` 3:1
-everywhere. A background that's too bright for the theme ends up dimmed
-where it's bright.
+Menus, popups and dialogs are always solid. Over water, the panels act as
+frosted glass: the ripples and bubbles behind them are softened. Feather also
+has a **Showcase** switch, in **Settings > Appearance** under the themes, that
+makes the panels nearly clear (12% solid) and the water sharp, in every
+window, for whichever theme has a background. Neither it nor `opacity` can
+make text hard to read: Feather dims just the parts of the background and
+character that are too bright (or too dark) for the text, so `text` reaches
+4.5:1 and `text_secondary` 3:1 everywhere. It dims with the `shell` colour,
+or, for water behind a dark theme, with the water's own `water_bottom`, which
+keeps bright ripples blue rather than grey. A background that's too bright for
+the theme ends up dimmed where it's bright.
 
 Numbers outside their range are brought into it, and keys Feather doesn't
 know are ignored; both are reported as warnings. A wrong type (a number in
@@ -242,7 +251,8 @@ Contrast is the WCAG ratio between two colours, from 1:1 to 21:1.
   so they won't look as bright as drawn.
 - For a busy picture, raise `scrim` (0.3 to 0.5) rather than lowering the
   panels' opacity.
-- Put a character on the right: the sidebar, full of names, is on the left.
+- If the person gives you a character, put it on the right: the sidebar,
+  full of names, is on the left.
 
 To work out a contrast ratio (Python, if you can run code):
 
@@ -283,90 +293,71 @@ print(round(contrast("#f3eaff", "#1a1033"), 1))  # text on panel
 
 ## A complete example
 
-A dark and a light side, animated water recoloured to violet, and a jellyfish
-standing on the right. Save these two files in a folder named
-`jellyfish-night` in the themes folder.
+A dark and a light side, animated water recoloured to a night-time teal, and
+square corners. There's no character: it's a slot for the person's own
+picture. Save this file as `theme.toml` in a folder named `night-harbour` in
+the themes folder.
 
 `theme.toml`:
 
 ```toml
-name = "Jellyfish Night"
-description = "Violet glass over dusky animated water, with a jellyfish drifting by."
+name = "Night Harbour"
+description = "Teal glass over night-time water, with square corners."
 author = "Feather example"
 
 [dark]
-shell = "#120a26"
-panel = "#1a1033"
-elevated = "#251846"
-input = "#140c2b"
-border = "#2c1f4f"
-border_strong = "#3b2a66"
-text = "#f3eaff"
-text_secondary = "#cbb8ec"
-text_muted = "#9c87c4"
-text_faint = "#6c5994"
-accent = "#e59cf2"
-green = "#6fdcb0"
-red = "#ff7a8a"
-yellow = "#f5cd6a"
-blue = "#82b4ff"
-orange = "#ffa26b"
-purple = "#c9a2ff"
-teal = "#6fe0e0"
-radius = 7
+shell = "#061a22"
+panel = "#0a2530"
+elevated = "#10323f"
+input = "#071e27"
+border = "#173f4d"
+border_strong = "#25606f"
+text = "#e8fbff"
+text_secondary = "#bfe3ea"
+text_muted = "#8fbcc6"
+text_faint = "#5f8c97"
+accent = "#3fe0c8"
+green = "#6fe0a0"
+red = "#ff7f86"
+yellow = "#f2cf6a"
+blue = "#7cc4ff"
+orange = "#ffa36b"
+purple = "#b9a2ff"
+teal = "#5fe6e0"
+radius = 0
 
 [light]
-shell = "#ece4fa"
-panel = "#fbf8ff"
-text = "#24163f"
-text_secondary = "#4f3d72"
-accent = "#8a3fb8"
+shell = "#e2f3f5"
+panel = "#f6fdfe"
+text = "#0b2a33"
+text_secondary = "#33545d"
+accent = "#0a7c70"
 
 [background]
 type = "water"
-water_top = "#7f6bff"
-water_bottom = "#120a3a"
-water_light = "#d9c8ff"
-scrim = 0.2
-
-[character]
-image = "character.svg"
-position = "right"
-height = 0.6
-opacity = 0.95
+water_top = "#2fd8c8"
+water_bottom = "#032a4a"
+water_light = "#b8fff4"
+scrim = 0.1
 
 [panels]
-opacity = 0.82
+opacity = 0.6
 ```
 
-`character.svg`:
+If the person gives you a picture of their own to stand in front of the
+water, save it in the same folder and add a `[character]` section pointing
+at it, for example:
 
-```svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 640" width="400" height="640">
-  <defs>
-    <radialGradient id="bell" cx="0.5" cy="0.35" r="0.65">
-      <stop offset="0" stop-color="#fde7ff"/>
-      <stop offset="0.55" stop-color="#e59cf2"/>
-      <stop offset="1" stop-color="#9a5fd8"/>
-    </radialGradient>
-  </defs>
-  <g fill="none" stroke="#d9a6f5" stroke-width="7" stroke-linecap="round" opacity="0.85">
-    <path d="M120 250 C 100 330, 150 380, 120 460 S 140 560, 110 620"/>
-    <path d="M170 262 C 160 350, 200 400, 175 480 S 190 570, 170 630"/>
-    <path d="M230 262 C 240 340, 205 410, 230 490 S 215 570, 235 630"/>
-    <path d="M280 250 C 300 330, 255 390, 285 470 S 265 560, 295 620"/>
-  </g>
-  <g fill="none" stroke="#f6d3ff" stroke-width="3" stroke-linecap="round" opacity="0.7">
-    <path d="M145 262 C 140 320, 170 360, 150 420"/>
-    <path d="M255 262 C 262 320, 232 360, 250 420"/>
-  </g>
-  <path d="M60 250 C 60 110, 140 40, 200 40 C 260 40, 340 110, 340 250 C 320 236, 300 270, 270 254 C 245 276, 225 248, 200 266 C 175 248, 155 276, 130 254 C 100 270, 80 236, 60 250 Z" fill="url(#bell)"/>
-  <ellipse cx="160" cy="120" rx="34" ry="18" fill="#ffffff" opacity="0.55" transform="rotate(-25 160 120)"/>
-</svg>
+```toml
+[character]
+image = "their-picture.png"
+position = "right"
+height = 0.6
 ```
 
 A theme with colours only needs just `name` and a `[dark]` and/or `[light]`
-section with `panel` and `text`. For a picture instead of water:
+section with `panel` and `text`. For the person's own picture instead of
+water:
 
 ```toml
 [background]
@@ -375,11 +366,16 @@ fit = "cover"
 scrim = 0.25
 ```
 
+Feather comes with a theme like this called **Persona**: dark only, the
+default water, navy glass at `opacity = 0.55`, square corners and a cyan
+accent.
+
 ## Steps
 
 1. Find the themes folder for the person's system.
 2. Choose a folder name (lowercase, with dashes) and write `theme.toml`, plus
-   any SVG you draw. Give both `[dark]` and `[light]` unless asked for one.
+   any pictures the person gave you. Give both `[dark]` and `[light]` unless
+   asked for one.
 3. Check the colours and their contrast.
 4. Save the files there, or hand them over as described above.
 5. Tell the person to pick the theme by its name in Settings > Appearance,

@@ -1,8 +1,8 @@
 # Theme files
 
 A Feather theme can be a folder of files: a `theme.toml` that gives its colours,
-and, if you like, a background picture (or Feather's animated water), a
-character drawn over it, and how see-through the panels are. Feather watches the
+and, if you like, a background picture (or Feather's animated water), your
+own character picture in front of it, and how see-through the panels are. Feather watches the
 themes folder, so a theme appears in **Settings > Appearance** as soon as it's
 saved, and changes to it show up a moment later in every open window.
 
@@ -13,7 +13,9 @@ To have an AI agent make one, use **Copy for agents** next to **Open themes
 folder** in Settings (or on the website). It copies
 [theme-agent-prompt.md](theme-agent-prompt.md), a self-contained version of
 this page written for agents: paste it into any agent's chat, then describe the
-theme you want.
+theme you want. It tells agents not to invent, draw or generate characters or
+other pictures: they use only pictures you give them, and make one only if you
+explicitly ask.
 
 ## Where themes go
 
@@ -28,10 +30,10 @@ themes folder** opens it (and makes it, the first time).
 
 ```text
 themes/
-  deep-sea/            the folder's name is the theme's id
+  night-harbour/       the folder's name is the theme's id
     theme.toml         required
-    background.jpg     any pictures the manifest names
-    character.svg
+    background.jpg     your own pictures, if the manifest names any
+    character.png
 ```
 
 On Windows the folder is found through Windows (the user's Roaming AppData
@@ -45,36 +47,49 @@ Settings; Feather remembers it as `file:<folder name>`.
 ## A complete example
 
 ```toml
-name = "Deep Sea"
-description = "Navy glass over moving water."
+name = "Night Harbour"
+description = "Teal glass over night-time water, with square corners."
 
 [dark]
-shell = "#05143c"
-panel = "#081b4b"
-text = "#eaf6ff"
-text_secondary = "#c2dcf2"
-accent = "#2fd0f0"
+shell = "#061a22"
+panel = "#0a2530"
+text = "#e8fbff"
+text_secondary = "#bfe3ea"
+accent = "#3fe0c8"
+radius = 0
 
 [light]
-panel = "#f5fbff"
-text = "#0a2540"
-accent = "#0369a8"
+panel = "#f6fdfe"
+text = "#0b2a33"
+accent = "#0a7c70"
 
 [background]
 type = "water"
-scrim = 0.15
-
-[character]
-image = "character.svg"
-position = "right"
-height = 0.85
+water_top = "#2fd8c8"
+water_bottom = "#032a4a"
+water_light = "#b8fff4"
+scrim = 0.1
 
 [panels]
-opacity = 0.8
+opacity = 0.6
 ```
 
-Feather ships this kind of theme as **Deep Water**
-([`assets/themes/deep-water/theme.toml`](../assets/themes/deep-water/theme.toml)).
+To stand your own picture in front of the water, put it in the folder and add:
+
+```toml
+[character]
+image = "character.png"
+position = "right"
+height = 0.6
+```
+
+Feather ships one theme written this way, **Persona**
+([`assets/themes/persona/theme.toml`](../assets/themes/persona/theme.toml)):
+deep-blue animated water behind navy glass, square corners and a cyan accent,
+dark only, with no character. It is inspired by Kueori/Persona-Theme
+(<https://github.com/Kueori/Persona-Theme>): the water, its colours and timing,
+and the panels' transparency follow that theme's look, redrawn in Feather's own
+code with none of its files or artwork.
 
 ## The manifest, `theme.toml`
 
@@ -154,8 +169,9 @@ next key press or pointer movement starts it again.
 
 ### `[character]`
 
-A picture (a person, a mascot, a plant) standing on the bottom edge of the
-window, over the background and under the panels.
+Your own picture (a person, a mascot, a plant) standing on the bottom edge of
+the window, over the background and under the panels. It's an empty slot:
+Feather ships no characters, and the themes it comes with have none.
 
 | Key        | Type                                | Default    | Meaning |
 |------------|-------------------------------------|------------|---------|
@@ -175,18 +191,21 @@ character is shrunk, keeping its shape, to half the window's width. It stands
 |-----------|------------------|---------|---------|
 | `opacity` | number, 0.5 to 1 | `0.85`  | How solid the title bar, sidebar, editor and terminal are over the background. `1` is solid. Ignored when there's no background or character. |
 
-Menus, popups and dialogs are always solid.
+Menus, popups and dialogs are always solid. Over water, the panels act as
+frosted glass: the ripples and bubbles behind them are softened.
 
 ## Showcase
 
-**Settings > Appearance > Showcase** makes the panels nearly clear, to show the
-background off. It is shared by every window and applies to whichever theme has
-a background.
+**Settings > Appearance > Showcase** makes the panels nearly clear (12% solid)
+and the water sharp, to show the background off. It is shared by every window
+and applies to whichever theme has a background.
 
 Neither `opacity` nor Showcase can make text hard to read. Feather looks at
 everything behind the panels, the background and the character, part by part,
-and lays more of the shell colour over just the parts that are too bright (or,
-for a light theme, too dark) for the text, so `text` has at least a 4.5:1
+and lays more of the shell colour (or, for water behind a dark theme, the
+water's own `water_bottom`, which keeps bright ripples blue rather than grey)
+over just the parts that are too bright (or, for a light theme, too dark) for
+the text, so `text` has at least a 4.5:1
 contrast and `text_secondary` 3:1 everywhere. The rest shows through at the
 `scrim` and `opacity` the theme asks for. A bright picture under a dark theme
 therefore looks dimmed where it is bright, rather than hidden altogether.

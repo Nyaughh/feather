@@ -1,0 +1,33 @@
+# Persona: the theme Feather ships, written as a theme file. Copy this folder
+# into your themes folder to make your own; docs/themes.md describes every
+# setting. Its look is inspired by Kueori/Persona-Theme.
+
+name = "Persona"
+description = "Deep-blue animated water behind navy glass, with square corners and a bright cyan accent. Inspired by Kueori/Persona-Theme."
+
+# Dark only: with no [light] section, light mode uses these colours too.
+[dark]
+shell = "#05143c"
+panel = "#081b4b"
+input = "#0b2259"
+elevated = "#1b2570"
+border = "#1d3480"
+border_strong = "#3448c0"
+text = "#eaf6ff"
+text_secondary = "#c2dcf2"
+text_muted = "#9cbcdc"
+accent = "#2fd0f0"
+green = "#4fd6a0"
+red = "#f0646e"
+yellow = "#f0b43c"
+purple = "#a68cff"
+radius = 0
+
+[background]
+type = "water"
+scrim = 0
+
+[panels]
+# Navy glass: just over half solid. The Showcase switch in Settings makes the
+# panels nearly clear.
+opacity = 0.55

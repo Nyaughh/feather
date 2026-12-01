@@ -5,16 +5,16 @@
 //!
 //! ```text
 //! themes/
-//!   deep-sea/
+//!   night-harbour/
 //!     theme.toml
 //!     background.jpg
-//!     character.svg
+//!     character.png
 //! ```
 //!
 //! The manifest gives the theme's colors, as the same seed colors the
 //! built-in themes are made from, and optionally a background (a picture, or
-//! Feather's animated water), a character drawn over it, and how see-through
-//! the panels are. `docs/themes.md` is the full reference.
+//! Feather's animated water), the user's own character picture in front of
+//! it, and how see-through the panels are. `docs/themes.md` is the full reference.
 //!
 //! A thread watches the folder and reads it again a moment after anything in
 //! it changes, so a new or edited theme shows up without a restart. Nothing
@@ -74,8 +74,8 @@ const MAX_WATCHED_ENTRIES: usize = 4000;
 pub const AGENT_PROMPT: &str = include_str!("../docs/theme-agent-prompt.md");
 
 /// The theme Feather ships as an example of a theme file.
-pub const BUNDLED_ID: &str = "deep-water";
-const BUNDLED: &str = include_str!("../assets/themes/deep-water/theme.toml");
+pub const BUNDLED_ID: &str = "persona";
+const BUNDLED: &str = include_str!("../assets/themes/persona/theme.toml");
 
 /// Where theme folders go: `themes` beside the settings file.
 pub fn themes_dir() -> Option<PathBuf> {
@@ -489,7 +489,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
         .map(|n| n.trim().to_owned())
         .filter(|n| !n.is_empty())
         .ok_or_else(|| {
-            "`name` is missing. Put a line like name = \"Deep Sea\" at the top of theme.toml."
+            "`name` is missing. Put a line like name = \"Night Harbour\" at the top of theme.toml."
                 .to_owned()
         })?;
     let description = top.text("description")?.unwrap_or_default();
@@ -755,7 +755,7 @@ pub fn bundled() -> &'static FileTheme {
         // Checked by a test; never expected.
         Err(_) => FileTheme {
             id: BUNDLED_ID.to_owned(),
-            name: "Deep Water".to_owned(),
+            name: "Persona".to_owned(),
             description: String::new(),
             dir: None,
             dark: themes::FEATHER_DARK,
@@ -1401,7 +1401,11 @@ mod tests {
             parsed.theme.visuals.background,
             Background::Water(_)
         ));
-        assert!(parsed.theme.dark.dark && !parsed.theme.light.dark);
+        // Dark in both modes, like the theme it follows, and with no
+        // character: that slot is for the user's own picture.
+        assert!(parsed.theme.dark.dark && parsed.theme.light.dark);
+        assert!(parsed.theme.visuals.character.is_none());
+        assert_eq!(parsed.theme.dark.radius, 0);
         assert_eq!(bundled(), &parsed.theme);
     }
 
@@ -1728,26 +1732,29 @@ mod tests {
     #[test]
     fn the_agent_prompts_example_theme_loads() {
         let dir = temp_dir("prompt");
-        let theme_dir = dir.join("jellyfish-night");
+        let theme_dir = dir.join("night-harbour");
         fs::create_dir_all(&theme_dir).unwrap();
         fs::write(
             theme_dir.join(MANIFEST),
             prompt_block("`theme.toml`:", "toml"),
         )
         .unwrap();
-        fs::write(
-            theme_dir.join("character.svg"),
-            prompt_block("`character.svg`:", "svg"),
-        )
-        .unwrap();
         let scan = scan(&dir);
         assert!(scan.problems.is_empty(), "{:?}", scan.problems);
         let theme = &scan.themes[0];
-        assert_eq!(theme.name, "Jellyfish Night");
+        assert_eq!(theme.name, "Night Harbour");
         assert!(matches!(theme.visuals.background, Background::Water(_)));
-        let character = theme.visuals.character.as_ref().unwrap();
-        assert!(crate::backdrop::decodes(&character.file));
+        // The example has no character: that slot is for the user's own.
+        assert!(theme.visuals.character.is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Agents are told not to make pictures up, and shown none to copy.
+    #[test]
+    fn the_agent_prompt_asks_for_no_made_up_pictures() {
+        assert!(AGENT_PROMPT.contains("Don't invent, draw or generate pictures"));
+        assert!(!AGENT_PROMPT.contains("```svg"));
+        assert!(!AGENT_PROMPT.contains("<svg"));
     }
 
     #[test]

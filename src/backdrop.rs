@@ -35,7 +35,10 @@ pub const ANIMATION_FPS: f32 = 8.0;
 pub const IDLE_AFTER: f64 = 30.0;
 /// How solid the panels are in showcase mode. What is behind them is dimmed
 /// where it would otherwise make text hard to read (see [`ScrimPlan`]).
-pub const SHOWCASE_OPACITY: f32 = 0.2;
+pub const SHOWCASE_OPACITY: f32 = 0.12;
+/// How much the water's ripples and bubbles fade behind the panels, as if
+/// seen through frosted glass. In showcase mode they're shown sharp.
+pub const GLASS_FROST: f32 = 0.6;
 /// The largest a background is kept, in pixels on its longer side.
 const BACKGROUND_SIDE: u32 = 3840;
 /// The largest a character is kept.
@@ -193,8 +196,9 @@ pub struct Backdrop {
     /// Pictures of the theme in use that couldn't be decoded.
     pub errors: Vec<String>,
     results: (Sender<Decoded>, Receiver<Decoded>),
-    /// What is drawn this frame: the theme's visuals and the palette's shell.
-    active: Option<(Visuals, Color32)>,
+    /// What is drawn this frame: the theme's visuals, the color it's
+    /// dimmed with (see [`dim_color`]) and how frosted the water is.
+    active: Option<(Visuals, Color32, f32)>,
     plan: Option<ScrimPlan>,
     /// How much scrim each color needs, kept between plans (resizing the
     /// window asks again about mostly the same colors), for the palette,
@@ -244,13 +248,13 @@ impl Backdrop {
             self.load(ctx, key, visuals);
         }
         let palette = theme::current();
-        self.active = Some((visuals.clone(), palette.bg_shell));
-        let opacity = if showcase {
-            SHOWCASE_OPACITY
+        let (opacity, frost) = if showcase {
+            (SHOWCASE_OPACITY, 0.0)
         } else {
-            visuals.panel_opacity
+            (visuals.panel_opacity, GLASS_FROST)
         };
-        let behind = self.plan(ctx.content_rect(), visuals, &palette, opacity);
+        self.active = Some((visuals.clone(), dim_color(visuals, &palette), frost));
+        let behind = self.plan(ctx.content_rect(), visuals, &palette, opacity, frost);
         theme::set_surface(Surface { opacity, behind });
     }
 
@@ -332,7 +336,14 @@ impl Backdrop {
     /// Works out (or reuses) how much to dim the backdrop in each part of
     /// `rect` so text on panels of `opacity` over it reads, and returns
     /// roughly what shows through.
-    fn plan(&mut self, rect: Rect, visuals: &Visuals, palette: &Palette, opacity: f32) -> Color32 {
+    fn plan(
+        &mut self,
+        rect: Rect,
+        visuals: &Visuals,
+        palette: &Palette,
+        opacity: f32,
+        frost: f32,
+    ) -> Color32 {
         let water = match &visuals.background {
             Background::Water(w) => Some([w.top, w.bottom, w.light]),
             _ => None,
@@ -347,6 +358,7 @@ impl Backdrop {
                 visuals.panel_opacity.to_bits(),
                 visuals.scrim.to_bits(),
                 opacity.to_bits(),
+                frost.to_bits(),
             ],
             water,
             visuals
@@ -379,6 +391,7 @@ impl Backdrop {
                 palette.text_secondary,
             ],
             [opacity.to_bits(), visuals.scrim.to_bits()],
+            dim_color(visuals, palette),
         ));
         if self.needs.0 != needs_key {
             self.needs = (needs_key, Default::default());
@@ -390,6 +403,7 @@ impl Backdrop {
             visuals,
             palette,
             opacity,
+            frost,
             self.background.as_ref(),
             self.character.as_ref(),
         );
@@ -412,7 +426,7 @@ impl Backdrop {
             self.last_input = Some(time);
         }
         let last_input = self.last_input.unwrap_or(time);
-        let Some((visuals, shell)) = &self.active else {
+        let Some((visuals, dim, frost)) = &self.active else {
             return;
         };
         match &visuals.background {
@@ -420,7 +434,7 @@ impl Backdrop {
                 let moving = animating(water.animate, awake, time, last_input);
                 // Standing still, it shows the same moment every time.
                 let at = if water.animate { time } else { 0.0 };
-                painter.extend(water::shapes(rect, at, water));
+                painter.extend(water::shapes(rect, at, water, *frost));
                 if moving {
                     ctx.request_repaint_after(Duration::from_secs_f32(1.0 / ANIMATION_FPS));
                 }
@@ -456,10 +470,10 @@ impl Backdrop {
         // Dimmed where it has to be for text to read, and by the theme's
         // own scrim everywhere else.
         match self.plan.as_ref().filter(|p| p.rect.size() == rect.size()) {
-            Some(plan) => painter.add(plan.mesh(rect, *shell)),
+            Some(plan) => painter.add(plan.mesh(rect, *dim)),
             // Not worked out for this size yet (the window is being resized
             // this very frame): cover it all rather than risk it.
-            None => painter.rect_filled(rect, CornerRadius::ZERO, *shell),
+            None => painter.rect_filled(rect, CornerRadius::ZERO, *dim),
         };
     }
 }
@@ -473,16 +487,18 @@ impl ScrimPlan {
         visuals: &Visuals,
         palette: &Palette,
         opacity: f32,
+        frost: f32,
         background: Option<&Loaded>,
         character: Option<&Loaded>,
     ) -> Self {
         let shell = palette.bg_shell;
+        let dim = dim_color(visuals, palette);
         let base = visuals.scrim;
         // Many cells share colors (whole rows of water, say).
         let mut need = |color: Color32| -> f32 {
             *known
                 .entry(color)
-                .or_insert_with(|| scrim_needed(color, palette, opacity, base))
+                .or_insert_with(|| scrim_needed(color, palette, dim, opacity, base))
         };
         let placed_background = match (&visuals.background, background) {
             (Background::Image { file, fit }, Some(loaded)) if loaded.path == file.path => {
@@ -511,7 +527,7 @@ impl ScrimPlan {
                 // The lightest and darkest the background can be here.
                 let mut under: Vec<Color32> = match &visuals.background {
                     Background::Water(water) => {
-                        let (light, dark) = water::extremes(rect, cell.y_range(), water);
+                        let (light, dark) = water::extremes(rect, cell.y_range(), water, frost);
                         vec![light, dark]
                     }
                     Background::Image { .. } => match placed_background {
@@ -558,7 +574,7 @@ impl ScrimPlan {
                 }
                 let needed = under.iter().map(|c| need(*c)).fold(base, f32::max);
                 cells[row * SCRIM_COLUMNS + column] = needed;
-                seen.extend(under.into_iter().map(|c| mix(c, shell, needed)));
+                seen.extend(under.into_iter().map(|c| mix(c, dim, needed)));
             }
         }
         let mut corners = vec![0.0f32; (SCRIM_COLUMNS + 1) * (SCRIM_ROWS + 1)];
@@ -621,12 +637,33 @@ fn sub_uv(part: Rect, shown: Rect, uv: Rect) -> Rect {
     Rect::from_min_max(at(part.min), at(part.max))
 }
 
-/// How much of the shell color must be laid over `under` (at least `base`)
-/// for text on a panel of `opacity` over it to read: body text at 4.5:1 and
+/// The color laid over the background where text needs it dimmed: the
+/// shell's, or for water behind a dark theme the water's own depths, which
+/// keep its bright ripples blue rather than turning them grey. Either way,
+/// text reads on it at full strength.
+pub fn dim_color(visuals: &Visuals, palette: &Palette) -> Color32 {
+    if let Background::Water(water) = &visuals.background
+        && palette.dark
+        && contrast(palette.text, water.bottom) >= TEXT_CONTRAST
+        && contrast(palette.text_secondary, water.bottom) >= SECONDARY_CONTRAST
+    {
+        return water.bottom;
+    }
+    palette.bg_shell
+}
+
+/// How much of `dim` must be laid over `under` (at least `base`) for text
+/// on a panel of `opacity` over it to read: body text at 4.5:1 and
 /// secondary text at 3:1, on both the panel and the shell.
-pub fn scrim_needed(under: Color32, palette: &Palette, opacity: f32, base: f32) -> f32 {
+pub fn scrim_needed(
+    under: Color32,
+    palette: &Palette,
+    dim: Color32,
+    opacity: f32,
+    base: f32,
+) -> f32 {
     let reads = |scrim: f32| {
-        let dimmed = mix(under, palette.bg_shell, scrim);
+        let dimmed = mix(under, dim, scrim);
         [palette.bg_panel, palette.bg_shell].iter().all(|surface| {
             let seen = mix(dimmed, *surface, opacity);
             contrast(palette.text, seen) >= TEXT_CONTRAST
@@ -872,12 +909,6 @@ fn bytecount(bytes: &[u8], byte: u8) -> usize {
     bytes.iter().filter(|b| **b == byte).count()
 }
 
-/// Whether a picture can be shown, for tests elsewhere.
-#[cfg(test)]
-pub fn decodes(file: &ImageFile) -> bool {
-    decode(file, 512).is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -900,12 +931,12 @@ mod tests {
             ];
             for band in 0..9 {
                 let rows = egui::Rangef::new(band as f32 * 100.0, band as f32 * 100.0 + 100.0);
-                let (light, dark) = water::extremes(rect, rows, &Water::DEEP);
+                let (light, dark) = water::extremes(rect, rows, &Water::DEEP, 0.0);
                 behind.extend([light, dark]);
             }
             for opacity in [SHOWCASE_OPACITY, 0.5, 0.85, 1.0] {
                 for under in &behind {
-                    let scrim = scrim_needed(*under, &palette, opacity, 0.1);
+                    let scrim = scrim_needed(*under, &palette, palette.bg_shell, opacity, 0.1);
                     assert!(scrim >= 0.1);
                     let dimmed = mix(*under, palette.bg_shell, scrim);
                     for surface in [palette.bg_panel, palette.bg_shell] {
@@ -916,10 +947,21 @@ mod tests {
                 }
             }
             // What already reads needs only the theme's own scrim.
-            assert_eq!(scrim_needed(palette.bg_panel, &palette, 0.5, 0.15), 0.15);
+            assert_eq!(
+                scrim_needed(palette.bg_panel, &palette, palette.bg_shell, 0.5, 0.15),
+                0.15
+            );
         }
         // Light text over white under a clear panel: dimmed most of the way.
-        assert!(scrim_needed(Color32::WHITE, &FEATHER_DARK, SHOWCASE_OPACITY, 0.0) > 0.6);
+        assert!(
+            scrim_needed(
+                Color32::WHITE,
+                &FEATHER_DARK,
+                FEATHER_DARK.bg_shell,
+                SHOWCASE_OPACITY,
+                0.0
+            ) > 0.6
+        );
     }
 
     #[test]
@@ -1129,6 +1171,193 @@ mod tests {
             // The gap between the sidebar and the panel is the water itself.
             let gap = normal.average(Rect::from_min_size(pos2(152.0, 150.0), vec2(4.0, 20.0)));
             assert!(gap.b() > gap.r() + 60, "{mode}: gap {gap:?}");
+        }
+    }
+
+    /// Draws the bundled theme in a window-sized mock of Feather (title bar,
+    /// sidebar, editor and terminal), normal and in showcase, and the water
+    /// alone, into `$FEATHER_SNAPSHOT_DIR`, to look at. Text must still read.
+    #[test]
+    #[ignore = "makes pictures to look at; run with FEATHER_SNAPSHOT_DIR set"]
+    fn the_bundled_theme_in_a_window() {
+        use crate::settings::{Settings, ThemeChoice};
+        use crate::theme_files::{BUNDLED_ID, Library};
+        use eframe::egui::{
+            Button, CentralPanel, CornerRadius, Frame, Margin, Panel, RichText, Stroke,
+        };
+
+        let (w, h) = (1280usize, 720usize);
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let library = Library::bundled_only();
+        let theme = library.find(BUNDLED_ID).unwrap();
+        let mut renderer = crate::offscreen::Renderer::default();
+
+        let water = renderer.frame(&ctx, w, h, Color32::BLACK, |ui| {
+            let rect = ui.ctx().content_rect();
+            let Background::Water(water) = theme.visuals.background else {
+                panic!("the bundled theme has water");
+            };
+            ui.painter()
+                .extend(crate::water::shapes(rect, 0.0, &water, 0.0));
+        });
+        water.snapshot("persona-water");
+
+        let settings = Settings {
+            theme_name: BUNDLED_ID.to_owned(),
+            theme: ThemeChoice::Dark,
+            ..Settings::default()
+        };
+        let code: [&[(&str, u8)]; 9] = [
+            &[("use", 1), (" crate::theme_files::Water;", 0)],
+            &[],
+            &[("/// The sea, as the window shows it.", 5)],
+            &[
+                ("pub fn ", 1),
+                ("depth", 3),
+                ("(rows: ", 0),
+                ("u32", 4),
+                (") -> ", 0),
+                ("f32", 4),
+                (" {", 0),
+            ],
+            &[
+                ("    let ", 1),
+                ("surface", 0),
+                (" = ", 0),
+                ("0.15", 6),
+                (";", 0),
+            ],
+            &[
+                ("    let ", 1),
+                ("name", 0),
+                (" = ", 0),
+                ("\"deep blue\"", 2),
+                (";", 0),
+            ],
+            &[
+                ("    rows ", 0),
+                ("as ", 1),
+                ("f32 ", 4),
+                ("* ", 0),
+                ("0.72", 6),
+                (" + surface", 0),
+            ],
+            &[("}", 0)],
+            &[],
+        ];
+        let color = |class: u8| {
+            use theme::syntax;
+            theme::syntax_color(match class {
+                1 => syntax::KEYWORD,
+                2 => syntax::STRING,
+                3 => syntax::FUNCTION,
+                4 => syntax::TYPE,
+                5 => syntax::COMMENT,
+                6 => syntax::NUMBER,
+                _ => syntax::TEXT,
+            })
+        };
+        let mut backdrop = Backdrop::new();
+        for showcase in [false, true] {
+            let mut frame = None;
+            // Twice: the first frame only lays text out.
+            for _ in 0..2 {
+                frame = Some(renderer.frame(&ctx, w, h, Color32::BLACK, |ui| {
+                    theme::apply(ui.ctx(), &settings, &library);
+                    backdrop.prepare(ui.ctx(), Some(theme), showcase);
+                    backdrop.paint(ui.ctx(), ui.painter(), ui.ctx().content_rect());
+                    Panel::top("title")
+                        .exact_size(36.0)
+                        .frame(Frame::new().fill(theme::shell_fill()).inner_margin(8))
+                        .show_separator_line(false)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Feather").strong().color(theme::text()));
+                                ui.label(RichText::new("persona  ›  main").color(theme::text_secondary()));
+                            });
+                        });
+                    Panel::left("sidebar")
+                        .exact_size(240.0)
+                        .frame(Frame::new().fill(theme::shell_fill()).inner_margin(12))
+                        .show_separator_line(false)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("FILES").small().color(theme::text_muted()));
+                            for (i, name) in ["src", "  app.rs", "  theme.rs", "  water.rs", "assets", "README.md", "Cargo.toml"]
+                                .into_iter()
+                                .enumerate()
+                            {
+                                let fill = if i == 3 { theme::selected_bg() } else { Color32::TRANSPARENT };
+                                Frame::new().fill(fill).inner_margin(Margin::symmetric(6, 3)).show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.label(RichText::new(name).color(theme::text()));
+                                });
+                            }
+                            ui.add_space(16.0);
+                            ui.label(RichText::new("CHANGES").small().color(theme::text_muted()));
+                            ui.label(RichText::new("M  water.rs").color(theme::yellow()));
+                            ui.label(RichText::new("A  persona/theme.toml").color(theme::green()));
+                            ui.add_space(8.0);
+                            ui.add(
+                                Button::new(RichText::new("Commit").strong().color(theme::on_accent()))
+                                    .fill(theme::accent())
+                                    .corner_radius(CornerRadius::same(theme::radius())),
+                            );
+                        });
+                    CentralPanel::default()
+                        .frame(Frame::new().fill(theme::gap_fill()).inner_margin(Margin::same(8)))
+                        .show(ui, |ui| {
+                            let pane = |ui: &mut egui::Ui, height: f32, body: &mut dyn FnMut(&mut egui::Ui)| {
+                                Frame::new()
+                                    .fill(theme::panel_fill())
+                                    .stroke(Stroke::new(1.0, theme::border()))
+                                    .corner_radius(CornerRadius::same(theme::panel_radius()))
+                                    .inner_margin(12)
+                                    .show(ui, |ui| {
+                                        ui.set_min_size(egui::vec2(ui.available_width(), height));
+                                        body(ui);
+                                    });
+                            };
+                            pane(ui, 420.0, &mut |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("water.rs").strong().color(theme::accent()));
+                                    ui.label(RichText::new("theme.toml").color(theme::text_secondary()));
+                                });
+                                ui.add_space(8.0);
+                                for (n, line) in code.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        ui.label(RichText::new(format!("{:>3}   ", n + 1)).monospace().color(theme::text_faint()));
+                                        for (text, class) in line.iter() {
+                                            ui.label(RichText::new(*text).monospace().color(color(*class)));
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(8.0);
+                            pane(ui, 180.0, &mut |ui| {
+                                ui.label(RichText::new("TERMINAL").small().color(theme::text_muted()));
+                                ui.label(RichText::new("$ cargo test").monospace().color(theme::text()));
+                                ui.label(RichText::new("test water::tests::the_water_moves ... ok").monospace().color(theme::text_secondary()));
+                                ui.label(RichText::new("test result: ok. 165 passed").monospace().color(theme::green()));
+                                ui.label(RichText::new("warning: 1 file changed").monospace().color(theme::yellow()));
+                            });
+                        });
+                }));
+            }
+            let frame = frame.unwrap();
+            frame.snapshot(if showcase {
+                "persona-dark-showcase"
+            } else {
+                "persona-dark"
+            });
+            // The middle of the editor, below the code: water shows through
+            // and text reads on it.
+            let patch = frame.average(Rect::from_min_size(pos2(700.0, 330.0), vec2(300.0, 60.0)));
+            assert!(
+                contrast(theme::text(), patch) >= 4.5,
+                "{showcase}: {patch:?}"
+            );
         }
     }
 

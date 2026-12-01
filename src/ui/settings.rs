@@ -126,7 +126,7 @@ fn body(
              solid enough for text to read."
         } else {
             "Makes the panels nearly clear over a theme's background. This theme has none: \
-             try Deep Water."
+             try Persona."
         },
         |ui| toggle(ui, "showcase", &mut settings.showcase),
     );
