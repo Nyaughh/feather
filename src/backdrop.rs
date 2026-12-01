@@ -6,9 +6,12 @@
 //! drawn a few times a second while the window has focus and can be seen,
 //! and not at all otherwise, so an idle Feather stays idle.
 //!
-//! This also decides how see-through the panels are: what the theme asks
-//! for (or less, in showcase mode), but never so clear that text on them
-//! stops being readable against what is behind.
+//! The panels are as see-through as the theme asks (or clearer, in
+//! showcase mode), and the backdrop shows through them at full strength
+//! apart from the theme's own scrim. Text stays readable anyway: where what
+//! is behind a line of text would be too bright (or too dark) for it, a soft
+//! strip of the shell color is laid just under that line (see
+//! [`Backdrop::back_text`]), rather than dimming the whole window.
 
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, Painter, Pos2, Rect, TextureHandle, TextureOptions,
@@ -33,12 +36,12 @@ pub const ANIMATION_FPS: f32 = 8.0;
 /// pointer, a scroll, the window gaining focus), so a window left alone
 /// stops redrawing. The next input starts it again.
 pub const IDLE_AFTER: f64 = 30.0;
-/// How solid the panels are in showcase mode. What is behind them is dimmed
-/// where it would otherwise make text hard to read (see [`ScrimPlan`]).
+/// How solid the panels are in showcase mode. Text over parts that are too
+/// bright gets a strip of its own (see [`Backdrop::back_text`]).
 pub const SHOWCASE_OPACITY: f32 = 0.12;
 /// How much the water's ripples and bubbles fade behind the panels, as if
 /// seen through frosted glass. In showcase mode they're shown sharp.
-pub const GLASS_FROST: f32 = 0.6;
+pub const GLASS_FROST: f32 = 0.4;
 /// The largest a background is kept, in pixels on its longer side.
 const BACKGROUND_SIDE: u32 = 3840;
 /// The largest a character is kept.
@@ -50,8 +53,8 @@ const EXTREMES_SIDE: usize = 64;
 /// The window is judged for readability in this many cells.
 const SCRIM_COLUMNS: usize = 48;
 const SCRIM_ROWS: usize = 27;
-/// The contrast text must have over whatever is behind the panels, with a
-/// little to spare for rounding when it is drawn.
+/// The contrast text must have over whatever is behind it, with a little to
+/// spare for rounding when it is drawn.
 const TEXT_CONTRAST: f32 = 4.6;
 const SECONDARY_CONTRAST: f32 = 3.1;
 
@@ -173,18 +176,16 @@ struct Loaded {
     extremes: Extremes,
 }
 
-/// How much of the shell color is laid over the backdrop, place by place,
-/// so that text on the panels over it reads everywhere: worked out from the
-/// lightest and darkest the background and character can be in each cell
-/// of the window, and drawn as a smooth mesh.
+/// How strong a strip text needs under it, place by place, to read over
+/// the backdrop: worked out from the lightest and darkest the background
+/// and character can be in each cell of the window.
 struct ScrimPlan {
     signature: u64,
     rect: Rect,
-    /// Opacity at each corner of each cell, row by row, `SCRIM_COLUMNS + 1`
-    /// to a row. Each corner has the most any cell touching it needs, so
-    /// every point of a cell gets at least what that cell needs.
-    corners: Vec<f32>,
-    /// Roughly what shows through the panels, once dimmed.
+    /// Per cell, row by row: how much of the shell color a strip under text
+    /// there must lay over what's behind, from 0 (none needed) to 1.
+    backing: Vec<f32>,
+    /// Roughly what shows through the panels.
     behind: Color32,
 }
 
@@ -206,6 +207,12 @@ pub struct Backdrop {
     needs: (u64, std::collections::HashMap<Color32, f32>),
     /// When the window last had input, in egui's time.
     last_input: Option<f64>,
+    /// The moment the water shows: it moves on only while the water is
+    /// allowed to move, so a window repainted for something else while in
+    /// the background or idle shows the water exactly as it was.
+    water_time: f64,
+    /// When the backdrop was last painted, in egui's time.
+    last_paint: Option<f64>,
 }
 
 impl Backdrop {
@@ -220,6 +227,8 @@ impl Backdrop {
             plan: None,
             needs: (0, Default::default()),
             last_input: None,
+            water_time: 0.0,
+            last_paint: None,
         }
     }
 
@@ -426,14 +435,20 @@ impl Backdrop {
             self.last_input = Some(time);
         }
         let last_input = self.last_input.unwrap_or(time);
+        let last_paint = self.last_paint.replace(time);
         let Some((visuals, dim, frost)) = &self.active else {
             return;
         };
         match &visuals.background {
             Background::Water(water) => {
                 let moving = animating(water.animate, awake, time, last_input);
-                // Standing still, it shows the same moment every time.
-                let at = if water.animate { time } else { 0.0 };
+                // Time passes for the water only while it may move: a
+                // repaint for something else leaves it where it was.
+                let since = last_paint.map_or(0.0, |last| (time - last).clamp(0.0, 0.25));
+                if moving {
+                    self.water_time += since;
+                }
+                let at = if water.animate { self.water_time } else { 0.0 };
                 painter.extend(water::shapes(rect, at, water, *frost));
                 if moving {
                     ctx.request_repaint_after(Duration::from_secs_f32(1.0 / ANIMATION_FPS));
@@ -467,14 +482,95 @@ impl Backdrop {
                 Color32::WHITE.gamma_multiply(character.opacity),
             );
         }
-        // Dimmed where it has to be for text to read, and by the theme's
-        // own scrim everywhere else.
-        match self.plan.as_ref().filter(|p| p.rect.size() == rect.size()) {
-            Some(plan) => painter.add(plan.mesh(rect, *dim)),
-            // Not worked out for this size yet (the window is being resized
-            // this very frame): cover it all rather than risk it.
-            None => painter.rect_filled(rect, CornerRadius::ZERO, *dim),
+        // The theme's own scrim, evenly. Text gets what more it needs from
+        // strips just under it (see `back_text`).
+        if visuals.scrim > 0.0 {
+            painter.rect_filled(rect, CornerRadius::ZERO, dim.gamma_multiply(visuals.scrim));
+        }
+    }
+
+    /// Lays a soft strip of the shell color under each line of text on
+    /// `layer` (the window's own) where what's behind it is too bright (or
+    /// too dark) for it to read, as strong as that place needs. Call once
+    /// everything is drawn. Text on something solid (a button, a field, a
+    /// dialog) is left alone.
+    pub fn back_text(&self, ctx: &egui::Context, layer: egui::LayerId) {
+        let Some(plan) = &self.plan else {
+            return;
         };
+        if self.active.is_none() || plan.backing.iter().all(|a| *a <= 0.0) {
+            return;
+        }
+        let window = ctx.content_rect();
+        let strip = theme::current().bg_shell;
+        ctx.graphics_mut(|graphics| {
+            let Some(list) = graphics.get_mut(layer) else {
+                return;
+            };
+            // Every line of text not on something solid, with the shape it's
+            // in and that shape's clip.
+            let mut lines: Vec<Line> = Vec::new();
+            let mut solid: Vec<Rect> = Vec::new();
+            for (index, clipped) in list.all_entries().enumerate() {
+                find_lines(
+                    &clipped.shape,
+                    clipped.clip_rect,
+                    index,
+                    &mut solid,
+                    &mut lines,
+                );
+            }
+            // Pieces of text side by side on one line (the words of a line
+            // of code, say) share one even strip.
+            lines.sort_by(|a, b| {
+                (a.clip.min.y, a.clip.min.x, a.rect.top(), a.rect.left())
+                    .partial_cmp(&(b.clip.min.y, b.clip.min.x, b.rect.top(), b.rect.left()))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let mut spans: Vec<Line> = Vec::new();
+            for line in lines {
+                match spans.last_mut() {
+                    Some(span)
+                        if span.clip == line.clip
+                            && (span.rect.top() - line.rect.top()).abs() < 2.0
+                            && (span.rect.bottom() - line.rect.bottom()).abs() < 2.0
+                            && line.rect.left() <= span.rect.right() + 12.0 =>
+                    {
+                        span.rect = span.rect.union(line.rect);
+                        span.shape = span.shape.min(line.shape);
+                    }
+                    _ => spans.push(line),
+                }
+            }
+            for span in spans {
+                let need = plan.backing_over(window, span.rect);
+                if need <= 0.0 {
+                    continue;
+                }
+                // A soft edge, then the strip itself: together they lay
+                // exactly `need` over the line.
+                let edge = need * 0.5;
+                let inner = 1.0 - (1.0 - need) / (1.0 - edge);
+                let strips = [
+                    egui::Shape::rect_filled(
+                        span.rect.expand2(vec2(5.0, 2.0)),
+                        CornerRadius::same(4),
+                        strip.gamma_multiply(edge),
+                    ),
+                    egui::Shape::rect_filled(
+                        span.rect.expand2(vec2(2.0, 0.0)),
+                        CornerRadius::same(2),
+                        strip.gamma_multiply(inner),
+                    ),
+                ];
+                list.mutate_shape(egui::layers::ShapeIdx(span.shape), |clipped| {
+                    let shape = std::mem::replace(&mut clipped.shape, egui::Shape::Noop);
+                    let mut shapes = strips.to_vec();
+                    shapes.push(shape);
+                    clipped.shape = egui::Shape::Vec(shapes);
+                });
+            }
+        });
     }
 }
 
@@ -498,7 +594,7 @@ impl ScrimPlan {
         let mut need = |color: Color32| -> f32 {
             *known
                 .entry(color)
-                .or_insert_with(|| scrim_needed(color, palette, dim, opacity, base))
+                .or_insert_with(|| backing_needed(color, palette, opacity))
         };
         let placed_background = match (&visuals.background, background) {
             (Background::Image { file, fit }, Some(loaded)) if loaded.path == file.path => {
@@ -516,7 +612,7 @@ impl ScrimPlan {
             rect.width() / SCRIM_COLUMNS as f32,
             rect.height() / SCRIM_ROWS as f32,
         );
-        let mut cells = vec![base; SCRIM_COLUMNS * SCRIM_ROWS];
+        let mut cells = vec![0.0; SCRIM_COLUMNS * SCRIM_ROWS];
         let mut seen = Vec::new();
         for row in 0..SCRIM_ROWS {
             for column in 0..SCRIM_COLUMNS {
@@ -572,56 +668,50 @@ impl ScrimPlan {
                         }
                     }
                 }
-                let needed = under.iter().map(|c| need(*c)).fold(base, f32::max);
-                cells[row * SCRIM_COLUMNS + column] = needed;
-                seen.extend(under.into_iter().map(|c| mix(c, dim, needed)));
-            }
-        }
-        let mut corners = vec![0.0f32; (SCRIM_COLUMNS + 1) * (SCRIM_ROWS + 1)];
-        for row in 0..=SCRIM_ROWS {
-            for column in 0..=SCRIM_COLUMNS {
-                let mut most: f32 = 0.0;
-                for r in row.saturating_sub(1)..(row + 1).min(SCRIM_ROWS) {
-                    for c in column.saturating_sub(1)..(column + 1).min(SCRIM_COLUMNS) {
-                        most = most.max(cells[r * SCRIM_COLUMNS + c]);
-                    }
-                }
-                corners[row * (SCRIM_COLUMNS + 1) + column] = most;
+                // What shows, once the theme's own scrim is over it.
+                let scrimmed: Vec<Color32> = under.into_iter().map(|c| mix(c, dim, base)).collect();
+                cells[row * SCRIM_COLUMNS + column] =
+                    scrimmed.iter().map(|c| need(*c)).fold(0.0, f32::max);
+                seen.extend(scrimmed);
             }
         }
         Self {
             signature,
             rect,
-            corners,
+            backing: cells,
             behind: average(&seen),
         }
     }
 
-    /// The scrim over `rect`, in `color`.
-    fn mesh(&self, rect: Rect, color: Color32) -> egui::Shape {
-        let mut mesh = egui::Mesh::default();
-        let step = vec2(
-            rect.width() / SCRIM_COLUMNS as f32,
-            rect.height() / SCRIM_ROWS as f32,
+    /// How strong a strip `part` of the window needs: the most any cell it
+    /// touches needs. If the window has changed size since the plan was
+    /// made, the most any cell needs.
+    fn backing_over(&self, window: Rect, part: Rect) -> f32 {
+        if window.size() != self.rect.size() {
+            return self.backing.iter().copied().fold(0.0, f32::max);
+        }
+        let part = part.intersect(window);
+        if !part.is_positive() {
+            return 0.0;
+        }
+        let cell = vec2(
+            window.width() / SCRIM_COLUMNS as f32,
+            window.height() / SCRIM_ROWS as f32,
         );
-        for row in 0..=SCRIM_ROWS {
-            for column in 0..=SCRIM_COLUMNS {
-                let alpha = self.corners[row * (SCRIM_COLUMNS + 1) + column];
-                mesh.colored_vertex(
-                    rect.min + vec2(column as f32 * step.x, row as f32 * step.y),
-                    color.gamma_multiply(alpha),
-                );
+        let index = |at: f32, from: f32, size: f32, count: usize| {
+            (((at - from) / size).floor().max(0.0) as usize).min(count - 1)
+        };
+        let columns = index(part.left(), window.left(), cell.x, SCRIM_COLUMNS)
+            ..=index(part.right(), window.left(), cell.x, SCRIM_COLUMNS);
+        let rows = index(part.top(), window.top(), cell.y, SCRIM_ROWS)
+            ..=index(part.bottom(), window.top(), cell.y, SCRIM_ROWS);
+        let mut most: f32 = 0.0;
+        for row in rows {
+            for column in columns.clone() {
+                most = most.max(self.backing[row * SCRIM_COLUMNS + column]);
             }
         }
-        let width = (SCRIM_COLUMNS + 1) as u32;
-        for row in 0..SCRIM_ROWS as u32 {
-            for column in 0..SCRIM_COLUMNS as u32 {
-                let a = row * width + column;
-                mesh.add_triangle(a, a + 1, a + width);
-                mesh.add_triangle(a + 1, a + width + 1, a + width);
-            }
-        }
-        egui::Shape::mesh(mesh)
+        most
     }
 }
 
@@ -652,37 +742,74 @@ pub fn dim_color(visuals: &Visuals, palette: &Palette) -> Color32 {
     palette.bg_shell
 }
 
-/// How much of `dim` must be laid over `under` (at least `base`) for text
-/// on a panel of `opacity` over it to read: body text at 4.5:1 and
-/// secondary text at 3:1, on both the panel and the shell.
-pub fn scrim_needed(
-    under: Color32,
-    palette: &Palette,
-    dim: Color32,
-    opacity: f32,
-    base: f32,
-) -> f32 {
-    let reads = |scrim: f32| {
-        let dimmed = mix(under, dim, scrim);
+/// How much of the shell color a strip under text must lay over `under`
+/// (what's behind a panel of `opacity`) for the text to read: body text at
+/// 4.5:1 and secondary text at 3:1, on both the panel and the shell.
+pub fn backing_needed(under: Color32, palette: &Palette, opacity: f32) -> f32 {
+    let reads = |strip: f32| {
         [palette.bg_panel, palette.bg_shell].iter().all(|surface| {
-            let seen = mix(dimmed, *surface, opacity);
+            let seen = mix(mix(under, *surface, opacity), palette.bg_shell, strip);
             contrast(palette.text, seen) >= TEXT_CONTRAST
                 && contrast(palette.text_secondary, seen) >= SECONDARY_CONTRAST
         })
     };
-    if reads(base) {
-        return base;
+    if reads(0.0) {
+        return 0.0;
     }
     if !reads(1.0) {
         return 1.0;
     }
-    // The smallest that reads, to within 1/256, then a step more.
-    let (mut low, mut high) = (base, 1.0);
+    // The least that reads, to within 1/256, then a step more.
+    let (mut low, mut high) = (0.0, 1.0);
     for _ in 0..8 {
         let mid = (low + high) / 2.0;
         if reads(mid) { high = mid } else { low = mid }
     }
     (high + 1.0 / 256.0).min(1.0)
+}
+
+/// A line of text that may need a strip under it.
+struct Line {
+    /// Where it is, within its clip.
+    rect: Rect,
+    clip: Rect,
+    /// The index of the shape it's in, among the layer's shapes.
+    shape: usize,
+}
+
+/// Finds the lines of text in `shape` (the layer's `index`th), noting
+/// solid rectangles in `solid` as it goes so text on them is left out.
+fn find_lines(
+    shape: &egui::Shape,
+    clip: Rect,
+    index: usize,
+    solid: &mut Vec<Rect>,
+    lines: &mut Vec<Line>,
+) {
+    match shape {
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                find_lines(shape, clip, index, solid, lines);
+            }
+        }
+        egui::Shape::Rect(r) if r.fill.a() == 255 => solid.push(r.rect.intersect(clip)),
+        egui::Shape::Text(text) if text.angle == 0.0 => {
+            for row in &text.galley.rows {
+                if row.row.glyphs.is_empty() {
+                    continue;
+                }
+                let rect = row.rect().translate(text.pos.to_vec2()).intersect(clip);
+                if rect.is_positive() && !solid.iter().any(|s| s.contains_rect(rect)) {
+                    lines.push(Line {
+                        rect,
+                        clip,
+                        shape: index,
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether the water should keep moving: it is meant to, the window has
@@ -920,7 +1047,7 @@ mod tests {
     }
 
     #[test]
-    fn the_scrim_makes_text_read_over_anything() {
+    fn a_strip_makes_text_read_over_anything() {
         let rect = rect(1600.0, 900.0);
         for palette in [FEATHER_DARK, FEATHER_LIGHT] {
             let mut behind = vec![
@@ -936,32 +1063,19 @@ mod tests {
             }
             for opacity in [SHOWCASE_OPACITY, 0.5, 0.85, 1.0] {
                 for under in &behind {
-                    let scrim = scrim_needed(*under, &palette, palette.bg_shell, opacity, 0.1);
-                    assert!(scrim >= 0.1);
-                    let dimmed = mix(*under, palette.bg_shell, scrim);
+                    let strip = backing_needed(*under, &palette, opacity);
                     for surface in [palette.bg_panel, palette.bg_shell] {
-                        let seen = mix(dimmed, surface, opacity);
+                        let seen = mix(mix(*under, surface, opacity), palette.bg_shell, strip);
                         assert!(contrast(palette.text, seen) >= 4.5, "{under:?} {opacity}");
                         assert!(contrast(palette.text_secondary, seen) >= 3.0);
                     }
                 }
             }
-            // What already reads needs only the theme's own scrim.
-            assert_eq!(
-                scrim_needed(palette.bg_panel, &palette, palette.bg_shell, 0.5, 0.15),
-                0.15
-            );
+            // What already reads needs no strip.
+            assert_eq!(backing_needed(palette.bg_panel, &palette, 0.5), 0.0);
         }
-        // Light text over white under a clear panel: dimmed most of the way.
-        assert!(
-            scrim_needed(
-                Color32::WHITE,
-                &FEATHER_DARK,
-                FEATHER_DARK.bg_shell,
-                SHOWCASE_OPACITY,
-                0.0
-            ) > 0.6
-        );
+        // Light text over white under a clear panel: a strong strip.
+        assert!(backing_needed(Color32::WHITE, &FEATHER_DARK, SHOWCASE_OPACITY) > 0.6);
     }
 
     #[test]
@@ -1135,6 +1249,7 @@ mod tests {
                                     }
                                 });
                         });
+                    backdrop.back_text(ui.ctx(), ui.layer_id());
                 }));
             }
             frame.unwrap()
@@ -1171,6 +1286,10 @@ mod tests {
             // The gap between the sidebar and the panel is the water itself.
             let gap = normal.average(Rect::from_min_size(pos2(152.0, 150.0), vec2(4.0, 20.0)));
             assert!(gap.b() > gap.r() + 60, "{mode}: gap {gap:?}");
+            // The bright surface shows at the top where there's no text:
+            // it isn't dimmed for the text elsewhere.
+            let top = showcase.average(Rect::from_min_size(pos2(420.0, 16.0), vec2(40.0, 16.0)));
+            assert!(luminance(top) > 0.3, "{mode}: top {top:?}");
         }
     }
 
@@ -1343,6 +1462,7 @@ mod tests {
                                 ui.label(RichText::new("warning: 1 file changed").monospace().color(theme::yellow()));
                             });
                         });
+                    backdrop.back_text(ui.ctx(), ui.layer_id());
                 }));
             }
             let frame = frame.unwrap();
@@ -1575,9 +1695,76 @@ mod tests {
         );
     }
 
+    /// A window repainted for something else (a blinking cursor, a file
+    /// changing on disk) while unfocused, minimised or idle shows the water
+    /// exactly as it was: the water moves on only while it may move.
+    #[test]
+    fn other_repaints_dont_move_the_water() {
+        use eframe::egui::{Event, ViewportId, ViewportInfo};
+        let ctx = egui::Context::default();
+        let theme = crate::theme_files::bundled();
+        let mut backdrop = Backdrop::new();
+        let mut frame = |time: f64, focused: bool, minimized: bool, input: bool| -> f64 {
+            let mut raw = egui::RawInput {
+                time: Some(time),
+                focused,
+                events: if input {
+                    vec![Event::PointerMoved(pos2(10.0, 10.0))]
+                } else {
+                    Vec::new()
+                },
+                screen_rect: Some(rect(320.0, 200.0)),
+                ..Default::default()
+            };
+            raw.viewports.insert(
+                ViewportId::ROOT,
+                ViewportInfo {
+                    minimized: Some(minimized),
+                    focused: Some(focused),
+                    ..Default::default()
+                },
+            );
+            let mut output = ctx.run_ui(raw, |ui| {
+                backdrop.prepare(ui.ctx(), Some(theme), false);
+                backdrop.paint(ui.ctx(), ui.painter(), ui.ctx().content_rect());
+            });
+            output.textures_delta.clear();
+            backdrop.water_time
+        };
+        frame(0.0, true, false, true);
+        frame(0.1, true, false, false);
+        let moved = frame(0.2, true, false, false);
+        assert!(moved > 0.0, "it moves while focused and in use");
+        // Unfocused: repaints leave it where it was.
+        let still = frame(0.3, false, false, false);
+        assert_eq!(frame(2.0, false, false, false), still, "unfocused");
+        assert_eq!(
+            frame(7.5, false, false, true),
+            still,
+            "unfocused, pointer over it"
+        );
+        // Minimised, even with focus.
+        assert_eq!(frame(9.0, true, true, false), still, "minimised");
+        assert_eq!(frame(12.0, true, true, true), still, "minimised");
+        // Back in use, it carries on from where it stopped, without a jump.
+        frame(20.0, true, false, true);
+        let resumed = frame(20.1, true, false, false);
+        assert!(
+            resumed > still && resumed - still < 0.5,
+            "{still} {resumed}"
+        );
+        // Left idle, it stops again.
+        let idle = frame(20.1 + IDLE_AFTER + 1.0, true, false, false);
+        assert_eq!(
+            frame(20.1 + IDLE_AFTER + 9.0, true, false, false),
+            idle,
+            "idle"
+        );
+    }
+
     /// Draws `theme`'s backdrop with a panel (or the shell) over the whole
-    /// window, as Feather does, and checks that text could be read on every
-    /// single pixel of it.
+    /// window, as Feather does, with lines of text all over it, and checks
+    /// that text reads on every single pixel under every line.
     fn every_pixel_reads(theme: &FileTheme, name: &str) {
         use crate::settings::{Settings, ThemeChoice};
         let ctx = egui::Context::default();
@@ -1602,7 +1789,11 @@ mod tests {
             };
             for showcase in [false, true] {
                 for fill in ["panel", "shell"] {
+                    // Lines of text all over the window, drawn see-through
+                    // so only what's under them shows.
+                    let mut lines: Vec<Rect> = Vec::new();
                     let mut draw = |backdrop: &mut Backdrop| {
+                        lines.clear();
                         renderer.frame(&ctx, w, h, theme.palette(dark).bg_shell, |ui| {
                             crate::theme::apply(ui.ctx(), &settings, &library);
                             backdrop.prepare(ui.ctx(), Some(theme), showcase);
@@ -1614,6 +1805,18 @@ mod tests {
                                 theme::shell_fill()
                             };
                             ui.painter().rect_filled(rect, CornerRadius::ZERO, color);
+                            let mut y = 2.0;
+                            while y < h as f32 - 16.0 {
+                                lines.push(ui.painter().text(
+                                    pos2(4.0, y),
+                                    egui::Align2::LEFT_TOP,
+                                    "Text that has to read over whatever is behind it, all the way across",
+                                    egui::FontId::proportional(13.0),
+                                    Color32::TRANSPARENT,
+                                ));
+                                y += 18.0;
+                            }
+                            backdrop.back_text(ui.ctx(), ui.layer_id());
                         })
                     };
                     // Wait for the pictures, as the window would.
@@ -1631,11 +1834,15 @@ mod tests {
                     let frame = draw(&mut backdrop);
                     let palette = theme::current();
                     let mut worst = f32::MAX;
+                    let under_text = |x: usize, y: usize| {
+                        let at = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                        lines.iter().any(|line| line.contains(at))
+                    };
                     for (i, p) in frame.pixels.iter().enumerate() {
                         // The outermost pixels are where egui fades the
                         // panel's own edge; text never sits there.
                         let (x, y) = (i % w, i / w);
-                        if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+                        if x == 0 || y == 0 || x == w - 1 || y == h - 1 || !under_text(x, y) {
                             continue;
                         }
                         let seen = Color32::from_rgb(p[0], p[1], p[2]);
@@ -1659,8 +1866,8 @@ mod tests {
 
     /// The round-3 case: a background that is dark in places and white in
     /// others, an opaque white character over it, and clear panels. Text
-    /// must read on every pixel, over the white parts and the character
-    /// too, while the dark parts still show through.
+    /// must read on every pixel under it, over the white parts and the
+    /// character too, while the picture still shows as it is away from text.
     #[test]
     fn bright_artwork_never_hides_text() {
         let root = crate::safe_fs::tests::temp_dir("bright");
@@ -1729,6 +1936,9 @@ mod tests {
             luminance(through) < luminance(parsed.theme.dark.bg_panel),
             "{through:?}"
         );
+        // Nor are the bright parts dimmed where there's no text.
+        let bright = frame.average(Rect::from_min_size(pos2(300.0, 20.0), vec2(40.0, 40.0)));
+        assert!(luminance(bright) > 0.6, "{bright:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1780,17 +1990,19 @@ mod tests {
             });
         }
         assert!(backdrop.errors.is_empty(), "{:?}", backdrop.errors);
-        // The panels are as clear as asked; a white picture behind light
-        // text is dimmed everywhere instead.
+        // The panels are as clear as asked; text over a white picture
+        // gets a strong strip everywhere instead.
         let surface = theme::surface();
         assert_eq!(surface.opacity, theme.visuals.panel_opacity);
         let plan = backdrop.plan.as_ref().unwrap();
         assert!(
-            plan.corners.iter().all(|a| *a > 0.3),
+            plan.backing.iter().all(|a| *a > 0.3),
             "{:?}",
-            &plan.corners[..8]
+            &plan.backing[..8]
         );
+        let strip = plan.backing.iter().copied().fold(0.0, f32::max);
         let seen = mix(surface.behind, theme.dark.bg_panel, surface.opacity);
+        let seen = mix(seen, theme.dark.bg_shell, strip);
         assert!(contrast(theme.dark.text, seen) >= 4.5, "{surface:?}");
 
         // Switching to a theme without pictures lets them go.

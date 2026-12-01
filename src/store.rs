@@ -451,6 +451,91 @@ pub fn claim_window_state() -> bool {
     }
 }
 
+/// The key eframe keeps the window's size and place under, in `app.ron`.
+const WINDOW_KEY: &str = "window";
+/// A saved window smaller than this, in points, isn't kept: it was
+/// minimised (Windows reports a minimised window as about 160 × 26) or is
+/// too small to be of use.
+const SMALLEST_WINDOW: [f32; 2] = [320.0, 200.0];
+/// A saved window further out than this, in pixels, is off every screen
+/// (Windows puts minimised windows at -32000, -32000).
+const FARTHEST_WINDOW: f32 = 16000.0;
+
+/// The parts of eframe's saved window state that say whether to keep it.
+#[derive(serde::Deserialize)]
+struct SavedWindow {
+    normal_geometry: SavedGeometry,
+}
+
+#[derive(serde::Deserialize)]
+struct SavedGeometry {
+    outer_position_pixels: Option<eframe::egui::Pos2>,
+    inner_size_points: eframe::egui::Vec2,
+}
+
+/// Whether eframe's saved window state (its `window` value) is one to keep
+/// and restore: readable, a usable size, and on a screen.
+pub fn sane_window(value: &str) -> bool {
+    let Ok(saved) = ron::from_str::<SavedWindow>(value) else {
+        return false;
+    };
+    let SavedGeometry {
+        outer_position_pixels: at,
+        inner_size_points: size,
+    } = saved.normal_geometry;
+    let sized = size.x.is_finite()
+        && size.y.is_finite()
+        && size.x >= SMALLEST_WINDOW[0]
+        && size.y >= SMALLEST_WINDOW[1];
+    let placed = at.is_none_or(|at| {
+        at.x.is_finite()
+            && at.y.is_finite()
+            && at.x.abs() < FARTHEST_WINDOW
+            && at.y.abs() < FARTHEST_WINDOW
+    });
+    sized && placed
+}
+
+/// Before eframe reads `app.ron` at `path`: drops a saved window state that
+/// isn't sane (one saved while minimised, say), so the window opens where
+/// the system puts it rather than off-screen or tiny. Everything else in
+/// the file is left as it is.
+pub fn drop_bad_window_state(path: &Path) {
+    let Ok(Some(text)) = read_text(path) else {
+        return;
+    };
+    let Ok(mut values) = ron::from_str::<HashMap<String, String>>(&text) else {
+        return;
+    };
+    if values.get(WINDOW_KEY).is_none_or(|w| sane_window(w)) {
+        return;
+    }
+    values.remove(WINDOW_KEY);
+    if let Ok(text) = ron::ser::to_string_pretty(&values, ron::ser::PrettyConfig::default()) {
+        let _ = fs::write(path, text);
+    }
+}
+
+/// For the window that keeps `app.ron`, when it saves: eframe has just put
+/// the window's size and place in `storage`. If that isn't sane (the window
+/// is minimised, say), the last good one goes back instead, or none, so a
+/// bad one is never kept. A good one is remembered in `last_good`.
+pub fn keep_sane_window(storage: &mut dyn eframe::Storage, last_good: &mut Option<String>) {
+    match storage.get_string(WINDOW_KEY) {
+        Some(now) if sane_window(&now) => *last_good = Some(now),
+        Some(_) => match last_good {
+            Some(good) => storage.set_string(WINDOW_KEY, good.clone()),
+            None => storage.remove_string(WINDOW_KEY),
+        },
+        None => {}
+    }
+}
+
+/// The window state eframe will restore from `storage`, if it's sane.
+pub fn saved_window(storage: Option<&dyn eframe::Storage>) -> Option<String> {
+    storage?.get_string(WINDOW_KEY).filter(|w| sane_window(w))
+}
+
 /// For the other windows: a file in place of `app.ron` that they never
 /// write, so they start without its saved window place.
 pub fn spare_window_state() -> Option<PathBuf> {
@@ -486,6 +571,98 @@ fn claim(path: &Path) -> Claim {
 mod tests {
     use super::*;
     use crate::settings::{TerminalDock, ThemeChoice};
+
+    /// What eframe saved for a window closed while minimised, on Windows.
+    const MINIMISED: &str = "(normal_geometry:(outer_position_pixels:Some((x:-32000.0,y:-32000.0)),\
+        scale_factor:1.5,inner_size_points:(x:158.0,y:26.0)),fullscreen:false,maximized:false)";
+    const GOOD: &str = "(normal_geometry:(outer_position_pixels:Some((x:120.0,y:80.0)),\
+        scale_factor:1.5,inner_size_points:(x:1180.0,y:760.0)),fullscreen:false,maximized:false)";
+
+    #[test]
+    fn only_a_usable_window_on_a_screen_is_kept() {
+        assert!(sane_window(GOOD));
+        assert!(!sane_window(MINIMISED));
+        // Maximised, it keeps its normal size and place to go back to.
+        assert!(sane_window(
+            &GOOD.replace("maximized:false", "maximized:true")
+        ));
+        // No place saved (a Wayland window, say) is fine.
+        assert!(sane_window(&GOOD.replace("Some((x:120.0,y:80.0))", "None")));
+        assert!(!sane_window(&GOOD.replace("x:120.0", "x:40000.0")));
+        assert!(!sane_window(&GOOD.replace("y:760.0", "y:26.0")));
+        assert!(!sane_window(&GOOD.replace("x:1180.0", "x:NaN")));
+        assert!(!sane_window(""));
+        assert!(!sane_window("not ron"));
+    }
+
+    #[test]
+    fn a_minimised_window_is_never_restored() {
+        let path = temp_file("window").with_file_name(LEGACY_FILE_NAME);
+        let write = |window: &str| {
+            let values = HashMap::from([
+                (WINDOW_KEY.to_owned(), window.to_owned()),
+                ("egui".to_owned(), "(zoom:1.0)".to_owned()),
+            ]);
+            fs::write(&path, ron::ser::to_string(&values).unwrap()).unwrap();
+        };
+        let read = || {
+            ron::from_str::<HashMap<String, String>>(&fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        write(MINIMISED);
+        drop_bad_window_state(&path);
+        let values = read();
+        assert!(!values.contains_key(WINDOW_KEY), "{values:?}");
+        assert_eq!(values["egui"], "(zoom:1.0)");
+
+        write(GOOD);
+        let before = fs::read_to_string(&path).unwrap();
+        drop_bad_window_state(&path);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            before,
+            "a good one is left alone"
+        );
+        // No file, or one that isn't eframe's, is left alone too.
+        fs::write(&path, "garbage").unwrap();
+        drop_bad_window_state(&path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "garbage");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_minimised_window_is_never_saved() {
+        use eframe::Storage as _;
+        #[derive(Default)]
+        struct Memory(HashMap<String, String>);
+        impl eframe::Storage for Memory {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.to_owned(), value);
+            }
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
+            }
+            fn flush(&mut self) {}
+        }
+        let mut storage = Memory::default();
+        let mut last_good = saved_window(Some(&storage));
+        assert_eq!(last_good, None);
+        // Saved while minimised, before any good one: nothing is kept.
+        storage.set_string(WINDOW_KEY, MINIMISED.to_owned());
+        keep_sane_window(&mut storage, &mut last_good);
+        assert_eq!(storage.get_string(WINDOW_KEY), None);
+        // A good save is kept and remembered...
+        storage.set_string(WINDOW_KEY, GOOD.to_owned());
+        keep_sane_window(&mut storage, &mut last_good);
+        assert_eq!(last_good.as_deref(), Some(GOOD));
+        // ...and put back over a later minimised one.
+        storage.set_string(WINDOW_KEY, MINIMISED.to_owned());
+        keep_sane_window(&mut storage, &mut last_good);
+        assert_eq!(storage.get_string(WINDOW_KEY).as_deref(), Some(GOOD));
+        assert_eq!(saved_window(Some(&storage)).as_deref(), Some(GOOD));
+    }
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()

@@ -148,7 +148,7 @@ dark depends on how dark its `panel` is, so `[dark]` needs a dark `panel` and
 | `type` | `"none"`, `"image"` or `"water"` | `"image"` when `image` is set, otherwise `"none"` | `"water"` is Feather's built-in animated underwater scene: a cyan-to-royal-blue gradient, ripples of light gathering under the surface, rising bubbles |
 | `image` | text: a file in the theme's folder | required for `"image"` | The picture |
 | `fit` | `"cover"` or `"contain"` | `"cover"` | `cover` fills the window and crops the edges; `contain` shows all of it, centred |
-| `scrim` | number, 0 to 0.9 | `0.15` | How much of the `shell` colour is laid over the background and character, to quieten them |
+| `scrim` | number, 0 to 0.9 | `0.15` | How much of the `shell` colour (for water behind a dark theme, `water_bottom`) is laid evenly over the background and character, to quieten them |
 | `animate` | `true` or `false` | `true` | Water only: whether it moves |
 | `water_top` | colour | `"#0ef0fc"` | Water only: just under the surface |
 | `water_bottom` | colour | `"#0003ad"` | Water only: the depths |
@@ -156,11 +156,11 @@ dark depends on how dark its `panel` is, so `[dark]` needs a dark `panel` and
 
 The background, the character and `[panels]` are shared by both modes: there
 is one set of water colours and one picture, and only the theme's colours
-change between light and dark. In light mode Feather lays the light side's
-`shell` colour over whatever is too dark for the text, so dark water or a dark
-picture looks paler, like mist, behind a light theme. If the light side
-matters, choose a background that works under both (mid-tone water, say), or
-one that suits the mode the person uses most.
+change between light and dark. In light mode, text over dark water or a dark
+picture gets pale strips of the light side's `shell` colour under it (see
+below), so a dark background behind a light theme ends up striped with them.
+If the light side matters, choose a background that works under both
+(mid-tone water, say), or one that suits the mode the person uses most.
 
 ### `[character]` (optional)
 
@@ -195,12 +195,13 @@ frosted glass: the ripples and bubbles behind them are softened. Feather also
 has a **Showcase** switch, in **Settings > Appearance** under the themes, that
 makes the panels nearly clear (12% solid) and the water sharp, in every
 window, for whichever theme has a background. Neither it nor `opacity` can
-make text hard to read: Feather dims just the parts of the background and
-character that are too bright (or too dark) for the text, so `text` reaches
-4.5:1 and `text_secondary` 3:1 everywhere. It dims with the `shell` colour,
-or, for water behind a dark theme, with the water's own `water_bottom`, which
-keeps bright ripples blue rather than grey. A background that's too bright for
-the theme ends up dimmed where it's bright.
+make text hard to read, and neither dims the background: it shows at the
+`scrim` and `opacity` the theme asks for. Where a line of text sits over a
+part of the background or character that's too bright (or too dark) for it,
+Feather lays a soft strip of the `shell` colour just under that line, as
+strong as that part needs, so `text` reaches 4.5:1 and `text_secondary` 3:1
+everywhere. Text on buttons, fields and dialogs is on something solid and
+gets none.
 
 Numbers outside their range are brought into it, and keys Feather doesn't
 know are ignored; both are reported as warnings. A wrong type (a number in
@@ -246,9 +247,8 @@ Contrast is the WCAG ratio between two colours, from 1:1 to 21:1.
 - Keep `shell` close to `panel` (a few percent darker in a dark theme), make
   `border` subtle and `border_strong` a step stronger.
 - A dark theme wants a background that is mostly dark with small bright
-  parts; a light theme wants a pale one. Parts that fight the theme (a white
-  character behind a dark theme, say) are dimmed until text reads over them,
-  so they won't look as bright as drawn.
+  parts; a light theme wants a pale one. Text over parts that fight the
+  theme (a white character behind a dark theme, say) gets strips under it.
 - For a busy picture, raise `scrim` (0.3 to 0.5) rather than lowering the
   panels' opacity.
 - If the person gives you a character, put it on the right: the sidebar,

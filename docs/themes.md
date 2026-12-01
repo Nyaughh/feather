@@ -151,16 +151,16 @@ does for every theme.
 | `type`         | `"none"`, `"image"` or `"water"`  | `"image"` if `image` is set, otherwise `"none"` | What is drawn behind the panels. |
 | `image`        | text: a file in the theme's folder | required for `"image"`       | The picture. |
 | `fit`          | `"cover"` or `"contain"`          | `"cover"`                     | `cover` fills the window and crops the picture's edges; `contain` shows all of it, centred, with the shell colour around it. |
-| `scrim`        | number, 0 to 0.9                  | `0.15`                        | How much of the shell colour is laid over the background and character, to quieten them. |
+| `scrim`        | number, 0 to 0.9                  | `0.15`                        | How much of the shell colour (for water behind a dark theme, `water_bottom`) is laid evenly over the background and character, to quieten them. |
 | `animate`      | `true` or `false`                 | `true`                        | Water only: whether it moves. |
 | `water_top`    | colour                            | `"#0ef0fc"`                   | Water only: just under the surface. |
 | `water_bottom` | colour                            | `"#0003ad"`                   | Water only: the depths. |
 | `water_light`  | colour                            | `"#8ffaff"`                   | Water only: the ripples of light. |
 
 The background, the character and `[panels]` are the same in both modes; only
-the colours change. In light mode the light side's `shell` colour is laid over
-whatever is too dark for its text, so dark water or a dark picture looks paler
-behind a light theme. Pick a background that works under both if both matter.
+the colours change. In light mode, text over dark water or a dark picture gets
+pale strips of the light side's `shell` colour under it (see Showcase, below).
+Pick a background that works under both if both matter.
 
 The water moves at a few frames a second while the window has focus and
 someone is using it. It stands still when the window is in the background or
@@ -200,15 +200,17 @@ frosted glass: the ripples and bubbles behind them are softened.
 and the water sharp, to show the background off. It is shared by every window
 and applies to whichever theme has a background.
 
-Neither `opacity` nor Showcase can make text hard to read. Feather looks at
-everything behind the panels, the background and the character, part by part,
-and lays more of the shell colour (or, for water behind a dark theme, the
-water's own `water_bottom`, which keeps bright ripples blue rather than grey)
-over just the parts that are too bright (or, for a light theme, too dark) for
-the text, so `text` has at least a 4.5:1
-contrast and `text_secondary` 3:1 everywhere. The rest shows through at the
-`scrim` and `opacity` the theme asks for. A bright picture under a dark theme
-therefore looks dimmed where it is bright, rather than hidden altogether.
+Neither `opacity` nor Showcase can make text hard to read, and neither dims
+the background: it shows at the `scrim` and `opacity` the theme asks for (the
+`scrim` is the shell colour, or for water behind a dark theme the water's own
+`water_bottom`, laid evenly over it). Instead, Feather looks at everything
+behind the panels, the background and the character, part by part, and where
+a line of text sits over a part that's too bright (or, for a light theme, too
+dark) for it, lays a soft strip of the shell colour just under that line, as
+strong as that part needs. So `text` has at least a 4.5:1 contrast and
+`text_secondary` 3:1 everywhere, and a bright picture under a dark theme stays
+bright away from the text. Text on buttons, fields and dialogs is on something
+solid and gets no strip.
 
 ## Pictures
 
@@ -238,8 +240,8 @@ theme in use.
 - Keep `text` on `panel` at 7:1 or more and `text_secondary` at 4.5:1 or more.
   Feather warns below 4.5:1.
 - A dark theme wants a background whose busy, bright parts are small; a light
-  theme wants a pale one. Parts that fight the theme (a white character behind
-  a dark theme, say) are dimmed until text reads over them.
+  theme wants a pale one. Text over parts that fight the theme (a white
+  character behind a dark theme, say) gets strips under it.
 - Raise `scrim` (0.3 to 0.5) to calm a busy picture rather than lowering the
   panels' opacity.
 - Put a character on the side away from the sidebar (`"right"`), where there's

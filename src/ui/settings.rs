@@ -122,8 +122,8 @@ fn body(
         ui,
         "Showcase",
         if backdrop {
-            "Make the panels nearly clear to show off the theme's background. They stay \
-             solid enough for text to read."
+            "Make the panels nearly clear to show off the theme's background. Text still \
+             reads: it gets a soft strip under it where the background is too bright."
         } else {
             "Makes the panels nearly clear over a theme's background. This theme has none: \
              try Persona."
@@ -678,45 +678,91 @@ fn theme_grid(ui: &mut Ui, settings: &mut Settings, library: &Library, cmds: &mu
             settings.theme_name = themes::DEFAULT_THEME.to_owned();
         }
     }
-    ui.horizontal(|ui| {
-        if button(ui, ButtonKind::Secondary, "Import a theme", None, true)
-            .on_hover_text("Paste a theme from tweakcn.com or any shadcn/ui theme")
-            .clicked()
-        {
-            cmds.push(Cmd::ImportTheme);
-        }
-        let folder = library.dir.as_ref().map_or_else(
-            || "There is nowhere to keep theme files on this system".to_owned(),
-            |dir| {
-                format!(
-                    "A folder per theme, with a theme.toml and its pictures. Feather picks up \
-                     changes as they're saved.\n\n{}",
-                    dir.display()
-                )
-            },
-        );
-        if button(
-            ui,
-            ButtonKind::Secondary,
-            "Open themes folder",
-            None,
-            library.dir.is_some(),
-        )
-        .on_hover_text(folder)
-        .clicked()
-        {
-            cmds.push(Cmd::OpenThemesFolder);
-        }
-        if button(ui, ButtonKind::Secondary, "Copy for agents", None, true)
-            .on_hover_text(
-                "Copies instructions that let any AI agent (Claude, ChatGPT, Codex...) make a                  theme for you: paste them into its chat and describe the theme you want.",
+    // Three buttons of one width under the grid, lining up with its edges:
+    // side by side when they fit, otherwise one above another.
+    let folder = library.dir.as_ref().map_or_else(
+        || "There is nowhere to keep theme files on this system".to_owned(),
+        |dir| {
+            format!(
+                "A folder per theme, with a theme.toml and its pictures. Feather picks up \
+                 changes as they're saved.\n\n{}",
+                dir.display()
             )
-            .clicked()
-        {
-            cmds.push(Cmd::CopyThemePrompt);
+        },
+    );
+    let buttons = [
+        (
+            "Import a theme",
+            "Paste a theme from tweakcn.com or any shadcn/ui theme".to_owned(),
+            true,
+            Cmd::ImportTheme,
+        ),
+        (
+            "Open themes folder",
+            folder,
+            library.dir.is_some(),
+            Cmd::OpenThemesFolder,
+        ),
+        (
+            "Copy for agents",
+            "Copies instructions that let any AI agent (Claude, ChatGPT, Codex...) make a \
+             theme for you: paste them into its chat and describe the theme you want."
+                .to_owned(),
+            true,
+            Cmd::CopyThemePrompt,
+        ),
+    ];
+    let widest = buttons
+        .iter()
+        .map(|(label, ..)| {
+            ui.painter()
+                .layout_no_wrap(
+                    (*label).to_owned(),
+                    theme::medium_font(13.0),
+                    Color32::PLACEHOLDER,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max)
+        + 24.0;
+    let (across, width) = button_row(ui.available_width(), widest, buttons.len(), GAP);
+    let show = |ui: &mut Ui| {
+        for (label, hint, enabled, cmd) in buttons {
+            if button(ui, ButtonKind::Secondary, label, Some(width), enabled)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                cmds.push(cmd);
+            }
         }
-    });
+    };
+    if across {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            show(ui);
+        });
+    } else {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
+            show(ui);
+        });
+    }
     ui.add_space(6.0);
+}
+
+/// How `count` buttons of one width fill `available` (the grid's width)
+/// with `gap` between them: side by side if each can be at least `widest`
+/// (`true`), otherwise one above another, each the full width (`false`).
+/// Returns that, and the buttons' width.
+fn button_row(available: f32, widest: f32, count: usize, gap: f32) -> (bool, f32) {
+    let count = count.max(1) as f32;
+    let across = (available - gap * (count - 1.0)) / count;
+    if across >= widest {
+        (true, across)
+    } else {
+        (false, available.max(0.0))
+    }
 }
 
 /// A theme in the grid.
@@ -798,4 +844,22 @@ fn theme_problems(ui: &mut Ui, themes: &Themes<'_>) {
                 line(ui, theme::red(), "picture", error);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::button_row;
+
+    #[test]
+    fn theme_buttons_share_the_grids_width() {
+        // Wide: three equal buttons that, with the gaps, fill the grid.
+        let (across, width) = button_row(600.0, 150.0, 3, 8.0);
+        assert!(across);
+        assert!((width * 3.0 + 16.0 - 600.0).abs() < 1e-3);
+        // Too narrow for the widest label: one above another, each the
+        // grid's full width, never overflowing or ragged.
+        assert_eq!(button_row(400.0, 150.0, 3, 8.0), (false, 400.0));
+        // Exactly enough is enough.
+        assert!(button_row(466.0, 150.0, 3, 8.0).0);
+    }
 }

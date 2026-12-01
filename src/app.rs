@@ -997,6 +997,9 @@ pub struct App {
     closing: bool,
     /// Whether this window writes eframe's saved state.
     owns_window_state: bool,
+    /// The last sane window size and place eframe saved, put back if it
+    /// saves a bad one (see [`crate::store::keep_sane_window`]).
+    good_window: Option<String>,
 }
 
 impl App {
@@ -1035,6 +1038,7 @@ impl App {
             was_focused: true,
             closing: false,
             owns_window_state: startup.owns_window_state,
+            good_window: crate::store::saved_window(cc.storage),
         };
         if let Some(error) = startup.error {
             app.toast = Some(Toast::error(error, 0.0));
@@ -1687,6 +1691,9 @@ impl eframe::App for App {
         self.tick(&ctx, &mut cmds);
         self.shortcuts(&ctx, &mut cmds);
         ui::root(self, ui, &mut cmds);
+        // Strips under text the backdrop would make hard to read, now that
+        // all of it is drawn.
+        self.backdrop.back_text(&ctx, ui.layer_id());
         for cmd in cmds {
             self.apply(cmd, &ctx);
         }
@@ -1694,6 +1701,9 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.owns_window_state {
+            // eframe has just saved the window's size and place; never keep
+            // one from a minimised or off-screen window.
+            crate::store::keep_sane_window(storage, &mut self.good_window);
             // Also kept where older versions look, for going back to one.
             self.store.save_with_legacy(&mut self.settings, storage);
         } else {

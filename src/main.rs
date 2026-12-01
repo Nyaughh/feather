@@ -119,12 +119,17 @@ fn run(startup: app::Startup) -> eframe::Result {
     // The others start where the system puts them, rather than exactly on
     // top of that window, and never write it.
     let owner = startup.owns_window_state;
+    let saved_state = paths::data_dir().map(|dir| dir.join("app.ron"));
+    if owner && let Some(path) = &saved_state {
+        // Never reopen off-screen or tiny from a window closed while minimised.
+        store::drop_bad_window_state(path);
+    }
     let options = eframe::NativeOptions {
         viewport: ui::titlebar::configure(viewport),
         renderer: eframe::Renderer::Glow,
         persist_window: owner,
         persistence_path: if owner {
-            paths::data_dir().map(|dir| dir.join("app.ron"))
+            saved_state
         } else {
             store::spare_window_state()
         },
