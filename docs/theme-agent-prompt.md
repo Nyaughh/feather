@@ -32,7 +32,7 @@ every open Feather window. Nobody needs to restart Feather.
 
 | System  | Themes folder |
 |---------|---------------|
-| Windows | `%APPDATA%\feather\data\themes`, for example `C:\Users\<name>\AppData\Roaming\feather\data\themes` |
+| Windows | `%APPDATA%\feather\data\themes`, usually `C:\Users\<name>\AppData\Roaming\feather\data\themes` |
 | macOS   | `~/Library/Application Support/feather/themes` |
 | Linux   | `$XDG_DATA_HOME/feather/themes` when `XDG_DATA_HOME` is set to a full path, otherwise `~/.local/share/feather/themes` |
 
@@ -40,9 +40,15 @@ The folder may not exist yet; create it if you can write files. In Feather,
 **Settings > Appearance > Open themes folder** opens it (creating it first),
 and hovering that button shows the exact path.
 
+On Windows, Feather asks Windows for the user's Roaming AppData folder rather
+than reading the `APPDATA` variable, so a changed `APPDATA` doesn't move it.
+If Feather was started with the `FEATHER_DATA_DIR` variable set (people do
+this to test Feather), its themes folder is `themes` inside that folder
+instead, on every system.
+
 To print the path in a terminal:
 
-- Windows PowerShell: `Join-Path $env:APPDATA 'feather\data\themes'`
+- Windows PowerShell: `Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'feather\data\themes'`
 - macOS: `echo "$HOME/Library/Application Support/feather/themes"`
 - Linux: `echo "${XDG_DATA_HOME:-$HOME/.local/share}/feather/themes"`
 
@@ -100,6 +106,10 @@ used in both light and dark mode, so give both for a complete theme. Each
 section **must** have `panel` and `text`; every other colour is worked out
 from those two when it's left out.
 
+Which side Feather shows is the person's choice, in **Settings > Appearance >
+Mode**: **System** (the default) follows the computer's light or dark setting,
+or they can pick **Dark** or **Light**. A theme can't choose the mode.
+
 | Key | Required | Default when left out | Used for |
 |-----|----------|-----------------------|----------|
 | `panel` | yes | | The main background: editor, terminal, diffs |
@@ -141,6 +151,14 @@ dark depends on how dark its `panel` is, so `[dark]` needs a dark `panel` and
 | `water_bottom` | colour | `"#0003ad"` | Water only: the depths |
 | `water_light` | colour | `"#8ffaff"` | Water only: the ripples of light |
 
+The background, the character and `[panels]` are shared by both modes: there
+is one set of water colours and one picture, and only the theme's colours
+change between light and dark. In light mode Feather lays the light side's
+`shell` colour over whatever is too dark for the text, so dark water or a dark
+picture looks paler, like mist, behind a light theme. If the light side
+matters, choose a background that works under both (mid-tone water, say), or
+one that suits the mode the person uses most.
+
 ### `[character]` (optional)
 
 A picture (a person, a mascot, a plant) standing on the bottom edge of the
@@ -150,8 +168,15 @@ window, in front of the background and behind the panels.
 |-----|------|---------|-------|
 | `image` | text: a file in the theme's folder | required in this section | An SVG or a PNG with a transparent background |
 | `position` | `"left"`, `"center"` or `"right"` | `"right"` | Where along the bottom edge it stands |
-| `height` | number, 0.2 to 1 | `0.85` | Its height as a share of the window's; it's never made wider than half the window |
+| `height` | number, 0.2 to 1 | `0.85` | Its height as a share of the window's: `0.2` is a fifth of it (a small mascot in the corner), `0.85` most of it. See below for its width |
 | `opacity` | number, 0.1 to 1 | `1` | |
+
+Its width follows the picture's own shape: an SVG's `width` and `height` (or its
+`viewBox`), a PNG's size in pixels. So crop it close, or empty space counts
+towards its size. If it would be wider than half the window, the whole
+character is shrunk, keeping its shape, until it's half the window wide. It
+stands a small gap (2% of the window's width, at most 24 points) from the left
+or right edge.
 
 ### `[panels]` (optional)
 
@@ -160,7 +185,8 @@ window, in front of the background and behind the panels.
 | `opacity` | number, 0.5 to 1 | `0.85` | How solid the title bar, sidebar, editor and terminal are over the background; `1` is solid. Ignored when there's no background or character. |
 
 Menus, popups and dialogs are always solid. Feather also has a **Showcase**
-switch in Settings that makes the panels nearly clear. Neither it nor
+switch, in **Settings > Appearance** under the themes, that makes the panels
+nearly clear in every window, for whichever theme has a background. Neither it nor
 `opacity` can make text hard to read: Feather dims, with the `shell` colour,
 just the parts of the background and character that are too bright (or too
 dark) for the text, so `text` reaches 4.5:1 and `text_secondary` 3:1

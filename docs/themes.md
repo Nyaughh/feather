@@ -34,6 +34,11 @@ themes/
     character.svg
 ```
 
+On Windows the folder is found through Windows (the user's Roaming AppData
+known folder), not the `APPDATA` variable, so changing that variable doesn't
+move it. With `FEATHER_DATA_DIR` set (see the README's "Building from source"),
+the themes folder is `themes` inside that folder, on every system.
+
 Folders whose names start with `.` are skipped. Pick a theme by clicking it in
 Settings; Feather remembers it as `file:<folder name>`.
 
@@ -113,7 +118,9 @@ other colour is worked out from those two when it's left out.
 | `radius`         | `6` (a number from 0 to 12)                | Corner rounding of buttons and rows, in points. |
 
 Whether a side counts as dark is decided by how dark its `panel` is, not by the
-section's name.
+section's name. Which side is shown is the user's choice, in **Settings >
+Appearance > Mode**: System (the default, following the computer's light or
+dark setting), Dark or Light.
 
 Colours can be written as `"#rgb"`, `"#rrggbb"` (an `#rrggbbaa` alpha is
 ignored), `"rgb(30 102 245)"`, `"hsl(220 91% 54%)"` or
@@ -135,6 +142,11 @@ does for every theme.
 | `water_bottom` | colour                            | `"#0003ad"`                   | Water only: the depths. |
 | `water_light`  | colour                            | `"#8ffaff"`                   | Water only: the ripples of light. |
 
+The background, the character and `[panels]` are the same in both modes; only
+the colours change. In light mode the light side's `shell` colour is laid over
+whatever is too dark for its text, so dark water or a dark picture looks paler
+behind a light theme. Pick a background that works under both if both matter.
+
 The water moves at a few frames a second while the window has focus and
 someone is using it. It stands still when the window is in the background or
 minimised, or after 30 seconds without input, so it costs next to nothing; the
@@ -149,8 +161,13 @@ window, over the background and under the panels.
 |------------|-------------------------------------|------------|---------|
 | `image`    | text: a file in the theme's folder  | required   | SVG or PNG with a transparent background (JPEG and WebP work too, but have no transparency). |
 | `position` | `"left"`, `"center"` or `"right"`   | `"right"`  | Where along the bottom edge it stands. |
-| `height`   | number, 0.2 to 1                    | `0.85`     | Its height as a share of the window's. It's never wider than half the window. |
+| `height`   | number, 0.2 to 1                    | `0.85`     | Its height as a share of the window's: `0.2` is a fifth of it, a small mascot. |
 | `opacity`  | number, 0.1 to 1                    | `1`        | How solid it is. |
+
+Its width follows the picture's own shape (an SVG's `width` and `height`, a PNG's size),
+so crop it close. If that would make it wider than half the window, the whole
+character is shrunk, keeping its shape, to half the window's width. It stands
+2% of the window's width (at most 24 points) in from the left or right edge.
 
 ### `[panels]`
 
