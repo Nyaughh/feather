@@ -135,8 +135,10 @@ does for every theme.
 | `water_bottom` | colour                            | `"#0003ad"`                   | Water only: the depths. |
 | `water_light`  | colour                            | `"#8ffaff"`                   | Water only: the ripples of light. |
 
-The water moves at a few frames a second while the window has focus, and stands
-still when it is in the background or minimised, so it costs next to nothing.
+The water moves at a few frames a second while the window has focus and
+someone is using it. It stands still when the window is in the background or
+minimised, or after 30 seconds without input, so it costs next to nothing; the
+next key press or pointer movement starts it again.
 
 ### `[character]`
 

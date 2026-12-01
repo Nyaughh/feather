@@ -1,27 +1,39 @@
 //! Reading files that someone else put in a folder (a theme's) without
 //! being led outside it or made to wait.
 //!
-//! Every step from the folder to the file must be a real folder, and the
-//! file a regular file: a symbolic link or a Windows junction anywhere on the
-//! way is refused, so a theme can't point Feather at files elsewhere. The
-//! file is opened without following a link and, on Unix, without blocking,
-//! so a FIFO in its place is refused instead of stalling whoever reads it.
+//! Files are opened relative to a trusted root (Feather's themes folder),
+//! one step at a time. Every step after the root must be a real folder and
+//! the last a regular file: a symbolic link or a Windows junction anywhere on
+//! the way, including the theme's own folder, is refused, so a theme can't
+//! point Feather at files elsewhere. That holds even if something on the way
+//! is swapped while the file is being opened:
+//!
+//! - On Unix each step is opened with `openat` from the folder opened before
+//!   it, never by a full path, and with `O_NOFOLLOW`, so a step replaced by a
+//!   link is refused rather than followed. The file is opened without
+//!   blocking, so a FIFO in its place is refused instead of stalling.
+//! - On Windows each step is opened as a handle on the step itself (not what
+//!   a link there points to) and checked through that handle. The handles to
+//!   the folders on the way are held, without letting others delete or
+//!   rename them, until the file is open, so none of them can be replaced
+//!   meanwhile.
+//!
 //! Size limits are applied to what is actually read, not only to what the
 //! file claimed to be.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path};
 
 #[derive(Debug)]
 pub enum OpenError {
     Missing,
-    /// A symbolic link or junction, at `0` (the step that is one).
+    /// A symbolic link or junction, at the step named.
     Link(String),
     /// Something other than a folder on the way, or other than a regular
     /// file at the end (a folder, a FIFO, a device).
     NotAFile,
-    /// A path that isn't plain names inside the folder.
+    /// A path that isn't plain names inside the root.
     Outside,
     Io(io::Error),
 }
@@ -42,25 +54,11 @@ impl std::fmt::Display for OpenError {
     }
 }
 
-fn classify(path: &Path, shown: &str, last: bool) -> Result<(), OpenError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(OpenError::Missing),
-        Err(e) => return Err(OpenError::Io(e)),
-    };
-    let kind = meta.file_type();
-    // On Windows a junction counts as a link here too.
-    if kind.is_symlink() {
-        return Err(OpenError::Link(shown.to_owned()));
-    }
-    if (last && !kind.is_file()) || (!last && !kind.is_dir()) {
-        return Err(OpenError::NotAFile);
-    }
-    Ok(())
-}
-
-/// Opens `relative` inside `dir` for reading. Returns the file and its size.
-pub fn open_inside(dir: &Path, relative: &Path) -> Result<(File, u64), OpenError> {
+/// Opens `relative` inside `root` for reading, step by step as described
+/// above. `root` itself is trusted; `relative` must be plain names (the
+/// theme's folder, then the file's path in it). Returns the file and its
+/// size.
+pub fn open_inside(root: &Path, relative: &Path) -> Result<(File, u64), OpenError> {
     let parts: Vec<&std::ffi::OsStr> = relative
         .components()
         .map(|c| match c {
@@ -71,70 +69,178 @@ pub fn open_inside(dir: &Path, relative: &Path) -> Result<(File, u64), OpenError
     if parts.is_empty() {
         return Err(OpenError::Outside);
     }
-    let mut path = dir.to_owned();
-    let mut shown = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        path.push(part);
-        if !shown.is_empty() {
-            shown.push('/');
-        }
-        shown.push_str(&part.to_string_lossy());
-        classify(&path, &shown, i + 1 == parts.len())?;
-    }
-    // Checked again on the open file itself, in case it changed meanwhile.
-    let file = open_no_follow(&path).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => OpenError::Missing,
-        _ if is_link_error(&e) => OpenError::Link(shown.clone()),
-        _ => OpenError::Io(e),
-    })?;
+    let file = platform::open(root, &parts)?;
     let meta = file.metadata().map_err(OpenError::Io)?;
-    if meta.file_type().is_symlink() {
-        return Err(OpenError::Link(shown));
-    }
     if !meta.is_file() {
         return Err(OpenError::NotAFile);
     }
     Ok((file, meta.len()))
 }
 
+/// The steps so far, for naming the one that is a link.
+fn shown(parts: &[&std::ffi::OsStr], upto: usize) -> String {
+    parts[..=upto]
+        .iter()
+        .map(|p| p.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 #[cfg(unix)]
-fn open_no_follow(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .read(true)
-        // A FIFO opens at once instead of waiting for a writer, and is then
-        // refused for not being a regular file.
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
+mod platform {
+    use super::{OpenError, shown};
+    use std::ffi::{CString, OsStr};
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    fn c_name(name: &OsStr) -> Result<CString, OpenError> {
+        CString::new(name.as_bytes()).map_err(|_| OpenError::Outside)
+    }
+
+    fn open_at(dir: Option<&OwnedFd>, name: &CString, flags: libc::c_int) -> io::Result<OwnedFd> {
+        let fd = unsafe {
+            match dir {
+                Some(dir) => libc::openat(dir.as_raw_fd(), name.as_ptr(), flags),
+                None => libc::open(name.as_ptr(), flags),
+            }
+        };
+        if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            // SAFETY: a new descriptor that nothing else owns.
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    }
+
+    pub fn open(root: &Path, parts: &[&OsStr]) -> Result<File, OpenError> {
+        // The root is trusted, links and all.
+        let root = CString::new(root.as_os_str().as_bytes()).map_err(|_| OpenError::Outside)?;
+        let mut dir = open_at(
+            None,
+            &root,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => OpenError::Missing,
+            _ => OpenError::Io(e),
+        })?;
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            let flags = libc::O_RDONLY
+                | libc::O_NOFOLLOW
+                | libc::O_CLOEXEC
+                | if last {
+                    // A FIFO opens at once instead of waiting for a writer,
+                    // and is then refused for not being a regular file.
+                    libc::O_NONBLOCK
+                } else {
+                    libc::O_DIRECTORY
+                };
+            let next = open_at(Some(&dir), &c_name(part)?, flags).map_err(|e| {
+                match e.raw_os_error() {
+                    Some(libc::ENOENT) => OpenError::Missing,
+                    // O_NOFOLLOW on a link: ELOOP (Linux, macOS) or EMLINK (BSDs).
+                    Some(libc::ELOOP) | Some(libc::EMLINK) => OpenError::Link(shown(parts, i)),
+                    Some(libc::ENOTDIR) => OpenError::NotAFile,
+                    _ => OpenError::Io(e),
+                }
+            })?;
+            if last {
+                return Ok(File::from(next));
+            }
+            dir = next;
+        }
+        Err(OpenError::Outside)
+    }
 }
 
 #[cfg(windows)]
-fn open_no_follow(path: &Path) -> io::Result<File> {
+mod platform {
+    use super::{OpenError, shown};
+    use std::ffi::OsStr;
+    use std::fs::{File, OpenOptions};
+    use std::io;
     use std::os::windows::fs::OpenOptionsExt;
-    // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself, so it can be seen
-    // for what it is, rather than what it points to.
+    use std::path::Path;
+
+    /// Open the step itself, even if it is a link, so it can be seen for
+    /// what it is.
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
+    /// Needed to open a folder at all.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+
+    /// A handle on a folder that others can read and write in, but not
+    /// delete or rename while it is held.
+    fn hold(path: &Path, follow: bool) -> io::Result<File> {
+        let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
+        if !follow {
+            flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+        }
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(flags)
+            .open(path)
+    }
+
+    fn error(e: io::Error) -> OpenError {
+        match e.kind() {
+            io::ErrorKind::NotFound => OpenError::Missing,
+            _ => OpenError::Io(e),
+        }
+    }
+
+    pub fn open(root: &Path, parts: &[&OsStr]) -> Result<File, OpenError> {
+        // The root is trusted, links and all; holding it keeps it in place.
+        let mut held = vec![hold(root, true).map_err(error)?];
+        let mut path = root.to_owned();
+        for (i, part) in parts.iter().enumerate() {
+            path.push(part);
+            let last = i + 1 == parts.len();
+            let handle = if last {
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(&path)
+            } else {
+                hold(&path, false)
+            }
+            .map_err(error)?;
+            // Checked on the handle: what was actually opened.
+            let meta = handle.metadata().map_err(OpenError::Io)?;
+            if meta.file_type().is_symlink() {
+                return Err(OpenError::Link(shown(parts, i)));
+            }
+            if last {
+                drop(held);
+                return Ok(handle);
+            }
+            if !meta.is_dir() {
+                return Err(OpenError::NotAFile);
+            }
+            held.push(handle);
+        }
+        Err(OpenError::Outside)
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_no_follow(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).open(path)
-}
+mod platform {
+    use super::OpenError;
+    use std::ffi::OsStr;
+    use std::fs::File;
+    use std::path::Path;
 
-fn is_link_error(e: &io::Error) -> bool {
-    // O_NOFOLLOW on a link fails with ELOOP (Linux, macOS) or EMLINK (BSDs).
-    #[cfg(unix)]
-    {
-        matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::EMLINK))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = e;
-        false
+    pub fn open(_root: &Path, _parts: &[&OsStr]) -> Result<File, OpenError> {
+        Err(OpenError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "theme files aren't supported on this system",
+        )))
     }
 }
 
@@ -161,6 +267,7 @@ pub enum ReadError {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use std::fs;
     use std::path::PathBuf;
 
     pub fn temp_dir(name: &str) -> PathBuf {
@@ -273,6 +380,14 @@ pub mod tests {
             let error = open_inside(&dir, Path::new("pictures/secret.png")).unwrap_err();
             assert!(
                 matches!(&error, OpenError::Link(step) if step == "pictures"),
+                "{error:?}"
+            );
+        }
+        // The theme's own folder being a link, the first step after the root.
+        if link_folder(&outside, &dir.join("theme")) {
+            let error = open_inside(&dir, Path::new("theme/secret.png")).unwrap_err();
+            assert!(
+                matches!(&error, OpenError::Link(step) if step == "theme"),
                 "{error:?}"
             );
         }

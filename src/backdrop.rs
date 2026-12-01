@@ -29,6 +29,10 @@ use crate::water;
 
 /// How often the water is redrawn while it moves.
 pub const ANIMATION_FPS: f32 = 8.0;
+/// The water stops moving this long after the last input (a key, the
+/// pointer, a scroll, the window gaining focus), so a window left alone
+/// stops redrawing. The next input starts it again.
+pub const IDLE_AFTER: f64 = 30.0;
 /// The clearest the panels get in showcase mode, before readability has
 /// its say.
 pub const SHOWCASE_OPACITY: f32 = 0.2;
@@ -77,6 +81,8 @@ pub struct Backdrop {
     /// What is drawn this frame: the theme's visuals and the palette's shell.
     active: Option<(Visuals, Color32)>,
     surface: Option<(u64, Surface)>,
+    /// When the window last had input, in egui's time.
+    last_input: Option<f64>,
 }
 
 impl Backdrop {
@@ -89,6 +95,7 @@ impl Backdrop {
             results: mpsc::channel(),
             active: None,
             surface: None,
+            last_input: None,
         }
     }
 
@@ -254,18 +261,24 @@ impl Backdrop {
 
     /// Draws the backdrop over `rect`, under everything else, and asks for
     /// the next frame of the water if it is moving and can be seen.
-    pub fn paint(&self, ctx: &egui::Context, painter: &Painter, rect: Rect) {
+    pub fn paint(&mut self, ctx: &egui::Context, painter: &Painter, rect: Rect) {
+        let (time, awake, input) = ctx.input(|i| {
+            let viewport = i.viewport();
+            let hidden = viewport.minimized == Some(true) || viewport.occluded == Some(true);
+            // Frames the water asks for itself come with no events, so they
+            // never count as input.
+            (i.time, i.focused && !hidden, !i.raw.events.is_empty())
+        });
+        if input || self.last_input.is_none() {
+            self.last_input = Some(time);
+        }
+        let last_input = self.last_input.unwrap_or(time);
         let Some((visuals, shell)) = &self.active else {
             return;
         };
-        let (time, awake) = ctx.input(|i| {
-            let viewport = i.viewport();
-            let hidden = viewport.minimized == Some(true) || viewport.occluded == Some(true);
-            (i.time, i.focused && !hidden)
-        });
         match &visuals.background {
             Background::Water(water) => {
-                let moving = water.animate && awake;
+                let moving = animating(water.animate, awake, time, last_input);
                 // Standing still, it shows the same moment every time.
                 let at = if water.animate { time } else { 0.0 };
                 painter.extend(water::shapes(rect, at, water));
@@ -309,6 +322,13 @@ impl Backdrop {
             );
         }
     }
+}
+
+/// Whether the water should keep moving: it is meant to, the window has
+/// focus and can be seen, and someone has used it in the last
+/// [`IDLE_AFTER`] seconds.
+pub fn animating(animate: bool, awake: bool, now: f64, last_input: f64) -> bool {
+    animate && awake && now - last_input < IDLE_AFTER
 }
 
 /// `color`, with its alpha, laid over solid `base`.
@@ -410,7 +430,7 @@ fn decode(file: &ImageFile, side: u32) -> Result<Picture, String> {
     // Opened again the safe way: the file may have changed since the theme
     // was read.
     let (handle, _) =
-        safe_fs::open_inside(&file.dir, &file.relative).map_err(|e| format!("it {e}"))?;
+        safe_fs::open_inside(&file.root, &file.relative).map_err(|e| format!("it {e}"))?;
     let bytes = safe_fs::read_bounded(handle, limit).map_err(|e| match e {
         safe_fs::ReadError::TooBig => format!("it is bigger than {} MB", limit / (1024 * 1024)),
         safe_fs::ReadError::Io(e) => e.to_string(),
@@ -704,7 +724,7 @@ mod tests {
         )
         .unwrap();
         let file = |path: &std::path::Path, kind| ImageFile {
-            dir: path.parent().unwrap().to_owned(),
+            root: path.parent().unwrap().to_owned(),
             relative: path.file_name().unwrap().into(),
             path: path.to_owned(),
             kind,
@@ -926,7 +946,7 @@ mod tests {
         let dir = crate::safe_fs::tests::temp_dir("decode-link");
         if crate::safe_fs::tests::link_folder(&outside, &dir.join("pictures")) {
             let file = ImageFile {
-                dir: dir.clone(),
+                root: dir.clone(),
                 relative: "pictures/bg.png".into(),
                 path: dir.join("pictures/bg.png"),
                 kind: ImageKind::Raster,
@@ -938,6 +958,109 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// A theme folder swapped for a link after it was read (so the picture
+    /// it named now lives elsewhere) isn't followed when the picture loads.
+    #[test]
+    fn a_theme_folder_swapped_for_a_link_isnt_followed() {
+        use crate::safe_fs::tests::{link_folder, temp_dir};
+        let root = temp_dir("swap-root");
+        let theme = root.join("ink");
+        std::fs::create_dir_all(&theme).unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]))
+            .save(theme.join("bg.png"))
+            .unwrap();
+        let parsed = crate::theme_files::parse(
+            "name = \"Ink\"\n[dark]\npanel = \"#101010\"\ntext = \"#eeeeee\"\n\
+             [background]\nimage = \"bg.png\"\n",
+            "file:ink",
+            Some(&theme),
+        )
+        .unwrap();
+        let Background::Image { file, .. } = parsed.theme.visuals.background else {
+            panic!("no picture: {:?}", parsed.broken);
+        };
+        assert_eq!(file.root, root);
+        assert!(decode(&file, 64).is_ok());
+
+        let elsewhere = temp_dir("swap-elsewhere");
+        std::fs::copy(theme.join("bg.png"), elsewhere.join("bg.png")).unwrap();
+        std::fs::rename(&theme, root.join("ink-before")).unwrap();
+        if link_folder(&elsewhere, &theme) {
+            let error = decode(&file, 64).err().unwrap();
+            assert!(error.contains("goes through a link (\"ink\")"), "{error}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn the_water_moves_only_while_someone_is_there() {
+        assert!(animating(true, true, 10.0, 0.0));
+        assert!(!animating(true, true, IDLE_AFTER + 0.1, 0.0), "idle");
+        assert!(!animating(true, false, 1.0, 0.0), "unfocused or hidden");
+        assert!(!animating(false, true, 1.0, 0.0), "still water");
+    }
+
+    /// Through egui itself: a focused window left alone stops asking for
+    /// frames, input starts the water again, and an unfocused one never asks.
+    #[test]
+    fn a_focused_window_left_idle_stops_redrawing() {
+        use eframe::egui::{Event, ViewportId};
+        let ctx = egui::Context::default();
+        let theme = crate::theme_files::bundled();
+        let mut backdrop = Backdrop::new();
+        let mut frame = |time: f64, focused: bool, input: bool| -> Duration {
+            let events = if input {
+                vec![Event::PointerMoved(pos2(10.0, 10.0))]
+            } else {
+                Vec::new()
+            };
+            let raw = egui::RawInput {
+                time: Some(time),
+                focused,
+                events,
+                screen_rect: Some(rect(320.0, 200.0)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                backdrop.prepare(ui.ctx(), Some(theme), false);
+                backdrop.paint(ui.ctx(), ui.painter(), ui.ctx().content_rect());
+            });
+            output.textures_delta.clear();
+            output.viewport_output[&ViewportId::ROOT].repaint_delay
+        };
+        let every_frame = Duration::from_secs_f32(1.0 / ANIMATION_FPS);
+        // Settle egui's own first frames.
+        frame(0.0, true, true);
+        frame(0.1, true, false);
+        frame(0.2, true, false);
+        assert_eq!(frame(1.0, true, false), every_frame, "moving after input");
+        assert_eq!(frame(IDLE_AFTER - 1.0, true, false), every_frame);
+        assert_eq!(frame(IDLE_AFTER + 1.0, true, false), Duration::MAX, "idle");
+        assert_eq!(
+            frame(IDLE_AFTER + 50.0, true, false),
+            Duration::MAX,
+            "still idle"
+        );
+        // Input brings it back. (egui itself draws one more frame straight
+        // after any input; the water's own pace shows from the frame after.)
+        frame(IDLE_AFTER + 60.0, true, true);
+        frame(IDLE_AFTER + 60.5, true, false);
+        assert_eq!(
+            frame(IDLE_AFTER + 61.0, true, false),
+            every_frame,
+            "resumed"
+        );
+        // Unfocused, it never asks, input or not.
+        frame(IDLE_AFTER + 62.0, false, true);
+        frame(IDLE_AFTER + 62.5, false, false);
+        assert_eq!(
+            frame(IDLE_AFTER + 63.0, false, false),
+            Duration::MAX,
+            "unfocused"
+        );
     }
 
     /// Runs one frame without a window, as a renderer would.

@@ -203,9 +203,11 @@ pub enum ImageKind {
 /// A picture in a theme's folder, checked to exist and be within limits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ImageFile {
-    /// The theme's folder, and the picture's name inside it. Read through
-    /// [`crate::safe_fs::open_inside`], never by `path` directly.
-    pub dir: PathBuf,
+    /// The themes folder (trusted), and the picture's path from there: the
+    /// theme's folder, then its name inside that. Always read through
+    /// [`crate::safe_fs::open_inside`], which checks every step after the
+    /// root again, never by `path` directly.
+    pub root: PathBuf,
     pub relative: PathBuf,
     /// Where it is, for telling pictures apart.
     pub path: PathBuf,
@@ -689,7 +691,12 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
             ));
         }
     };
-    let (file, len) = safe_fs::open_inside(dir, &relative).map_err(|e| format!("{shown} {e}."))?;
+    let (Some(root), Some(folder)) = (dir.parent(), dir.file_name()) else {
+        return Err(format!("{shown}: the theme's folder can't be found."));
+    };
+    let from_root = Path::new(folder).join(&relative);
+    let (file, len) =
+        safe_fs::open_inside(root, &from_root).map_err(|e| format!("{shown} {e}."))?;
     let limit = match kind {
         ImageKind::Svg => MAX_SVG_BYTES,
         ImageKind::Raster => MAX_IMAGE_BYTES,
@@ -727,9 +734,9 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
         }
     }
     Ok(ImageFile {
-        dir: dir.to_owned(),
+        root: root.to_owned(),
         path: dir.join(&relative),
-        relative,
+        relative: from_root,
         kind,
         len,
         modified,
@@ -857,7 +864,10 @@ pub fn scan(dir: &Path) -> Scan {
 /// A theme folder's manifest, read safely: from a regular file really in
 /// the folder, and no more of it than a manifest can be.
 fn read_manifest(theme: &Path) -> Result<String, String> {
-    let (file, len) = match safe_fs::open_inside(theme, Path::new(MANIFEST)) {
+    let (Some(root), Some(folder)) = (theme.parent(), theme.file_name()) else {
+        return Err(format!("{MANIFEST} can't be found."));
+    };
+    let (file, len) = match safe_fs::open_inside(root, &Path::new(folder).join(MANIFEST)) {
         Ok(opened) => opened,
         Err(safe_fs::OpenError::Missing) => {
             return Err(format!(
@@ -1551,7 +1561,7 @@ mod tests {
             assert!(
                 problem
                     .message
-                    .contains("goes through a link (\"pictures\")"),
+                    .contains("goes through a link (\"ink/pictures\")"),
                 "{problem:?}"
             );
             assert_eq!(scan.themes[0].visuals.background, Background::None);
