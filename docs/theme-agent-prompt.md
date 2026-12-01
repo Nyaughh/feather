@@ -1,9 +1,9 @@
 # Making a theme for Feather
 
 These instructions let you make, change or fix a theme for **Feather**, a
-desktop git client and repository viewer, for the person you're helping. They
-are complete: you need nothing else, no install, and no access to Feather's
-source.
+fast, lightweight IDE (editor, files, search and a terminal, with Git built
+in), for the person you're helping. They are complete: you need nothing else,
+no install, and no access to Feather's source.
 
 A Feather theme is a **folder** containing a file called **`theme.toml`** and
 any pictures it names. Feather watches its themes folder while it runs: a new
