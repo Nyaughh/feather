@@ -31,6 +31,10 @@ self-replace = "1"
 portable-pty = "0.9"
 vt100 = "0.18"
 
+[target.'cfg(unix)'.dependencies]
+# Opening theme files without following links or waiting on a FIFO.
+libc = "0.2"
+
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 flate2 = "1"
 tar = "0.4"

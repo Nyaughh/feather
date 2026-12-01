@@ -25,10 +25,12 @@ use eframe::egui::{self, Color32};
 use std::collections::HashSet;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, SystemTime};
 
+use crate::safe_fs;
 use crate::theme::Palette;
 use crate::themes::{self, SEED_COLORS, contrast, parse_color};
 
@@ -201,6 +203,11 @@ pub enum ImageKind {
 /// A picture in a theme's folder, checked to exist and be within limits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ImageFile {
+    /// The theme's folder, and the picture's name inside it. Read through
+    /// [`crate::safe_fs::open_inside`], never by `path` directly.
+    pub dir: PathBuf,
+    pub relative: PathBuf,
+    /// Where it is, for telling pictures apart.
     pub path: PathBuf,
     pub kind: ImageKind,
     /// Size and modification time, so an edited picture is loaded again.
@@ -631,8 +638,12 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
     })
 }
 
-/// Checks a picture a manifest names: inside the theme's folder, a kind
-/// Feather draws, and within the size limits.
+/// How deep in a theme's folder its pictures may be: in the folder itself,
+/// or in one folder inside it. Watching covers exactly that much.
+pub const MAX_PICTURE_DEPTH: usize = 2;
+
+/// Checks a picture a manifest names: really inside the theme's folder (no
+/// links), a regular file of a kind Feather draws, and within the limits.
 fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile, String> {
     let shown = format!("{setting} \"{name}\"");
     let Some(dir) = dir else {
@@ -640,15 +651,29 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
             "{shown}: this theme has no folder to find pictures in."
         ));
     };
-    let relative = Path::new(name.trim());
-    if name.trim().is_empty()
-        || relative
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-    {
+    let mut relative = PathBuf::new();
+    for component in Path::new(name.trim()).components() {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
+            _ => {
+                return Err(format!(
+                    "{shown}: give the name of a file in the theme's folder, like \
+                     \"background.png\". Paths can't start at the drive or go up with \"..\"."
+                ));
+            }
+        }
+    }
+    let depth = relative.components().count();
+    if depth == 0 {
         return Err(format!(
-            "{shown}: give the name of a file in the theme's folder, like \"background.png\". \
-             Paths can't start at the drive or go up with \"..\"."
+            "{shown}: give the name of a file in the theme's folder, like \"background.png\"."
+        ));
+    }
+    if depth > MAX_PICTURE_DEPTH {
+        return Err(format!(
+            "{shown}: pictures go in the theme's folder or in one folder inside it, like \
+             \"pictures/background.png\"."
         ));
     }
     let extension = relative
@@ -664,23 +689,15 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
             ));
         }
     };
-    let path = dir.join(relative);
-    let meta = match fs::metadata(&path) {
-        Ok(meta) if meta.is_file() => meta,
-        Ok(_) => return Err(format!("{shown} is a folder, not a picture.")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("{shown} isn't in the theme's folder."));
-        }
-        Err(e) => return Err(format!("{shown} can't be read: {e}.")),
-    };
+    let (file, len) = safe_fs::open_inside(dir, &relative).map_err(|e| format!("{shown} {e}."))?;
     let limit = match kind {
         ImageKind::Svg => MAX_SVG_BYTES,
         ImageKind::Raster => MAX_IMAGE_BYTES,
     };
-    if meta.len() > limit {
+    if len > limit {
         return Err(format!(
             "{shown} is {}; {} files can be up to {}.",
-            megabytes(meta.len()),
+            megabytes(len),
             if kind == ImageKind::Svg {
                 "SVG"
             } else {
@@ -689,10 +706,13 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
             megabytes(limit)
         ));
     }
+    let modified = file.metadata().ok().and_then(|m| m.modified().ok());
     if kind == ImageKind::Raster {
-        // Just the header, so this stays quick however big the picture is.
-        let dimensions = image::ImageReader::open(&path)
-            .and_then(|r| r.with_guessed_format())
+        // Just the header, from the file already opened, so this stays quick
+        // however big the picture is.
+        let reader = std::io::BufReader::new(file.take(limit));
+        let dimensions = image::ImageReader::new(reader)
+            .with_guessed_format()
             .map_err(|e| e.to_string())
             .and_then(|r| r.into_dimensions().map_err(|e| e.to_string()));
         match dimensions {
@@ -707,10 +727,12 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
         }
     }
     Ok(ImageFile {
-        path,
+        dir: dir.to_owned(),
+        path: dir.join(&relative),
+        relative,
         kind,
-        len: meta.len(),
-        modified: meta.modified().ok(),
+        len,
+        modified,
     })
 }
 
@@ -753,12 +775,38 @@ pub fn scan(dir: &Path) -> Scan {
         // No folder yet (or none that can be read): no themes from it.
         return out;
     };
-    let mut folders: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .filter(|(name, _)| !name.starts_with('.'))
-        .collect();
+    let mut folders: Vec<(String, PathBuf)> = Vec::new();
+    // Looked through one at a time, up to a limit, so a folder someone
+    // filled with something else can't make this slow.
+    for (seen, entry) in entries.flatten().enumerate() {
+        if seen >= MAX_WATCHED_ENTRIES {
+            out.problems.push(Problem {
+                folder: "(themes folder)".to_owned(),
+                message: format!(
+                    "The themes folder has more than {MAX_WATCHED_ENTRIES} entries; only the \
+                     first are looked at. Keep only theme folders in it."
+                ),
+                severity: Severity::Warning,
+            });
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        // Not following links: a link to a folder is reported, not read.
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => folders.push((name, entry.path())),
+            Ok(kind) if kind.is_symlink() => out.problems.push(Problem {
+                folder: name,
+                message: "This is a link to another folder. Themes have to be real folders \
+                          inside the themes folder."
+                    .to_owned(),
+                severity: Severity::NotLoaded,
+            }),
+            _ => {}
+        }
+    }
     folders.sort();
     if folders.len() > MAX_THEMES {
         for (name, _) in folders.drain(MAX_THEMES..) {
@@ -770,106 +818,120 @@ pub fn scan(dir: &Path) -> Scan {
         }
     }
     for (folder, path) in folders {
-        let problem = |message: String, severity| Problem {
+        let problem = |message: String| Problem {
             folder: folder.clone(),
             message,
-            severity,
+            severity: Severity::NotLoaded,
         };
-        let manifest = path.join(MANIFEST);
-        let text = match fs::metadata(&manifest) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                out.problems.push(problem(
-                    format!("There's no {MANIFEST} in this folder, so it isn't a theme yet."),
-                    Severity::NotLoaded,
-                ));
+        let text = match read_manifest(&path) {
+            Ok(text) => text,
+            Err(message) => {
+                out.problems.push(problem(message));
                 continue;
             }
-            Ok(meta) if meta.len() > MAX_MANIFEST_BYTES => {
-                out.problems.push(problem(
-                    format!(
-                        "{MANIFEST} is {}, far too big for a theme manifest.",
-                        megabytes(meta.len())
-                    ),
-                    Severity::NotLoaded,
-                ));
-                continue;
-            }
-            _ => match fs::read(&manifest) {
-                Ok(bytes) => match String::from_utf8(bytes) {
-                    Ok(text) => text,
-                    Err(_) => {
-                        out.problems.push(problem(
-                            format!("{MANIFEST} isn't UTF-8 text."),
-                            Severity::NotLoaded,
-                        ));
-                        continue;
-                    }
-                },
-                Err(e) => {
-                    out.problems.push(problem(
-                        format!("{MANIFEST} can't be read: {e}."),
-                        Severity::NotLoaded,
-                    ));
-                    continue;
-                }
-            },
         };
         let id = format!("{FILE_PREFIX}{folder}");
         match parse(text.trim_start_matches('\u{feff}'), &id, Some(&path)) {
             Ok(parsed) => {
                 for message in parsed.broken {
-                    out.problems.push(problem(message, Severity::Broken));
+                    out.problems.push(Problem {
+                        severity: Severity::Broken,
+                        ..problem(message)
+                    });
                 }
                 for message in parsed.warnings {
-                    out.problems.push(problem(message, Severity::Warning));
+                    out.problems.push(Problem {
+                        severity: Severity::Warning,
+                        ..problem(message)
+                    });
                 }
                 out.themes.push(parsed.theme);
             }
-            Err(message) => out.problems.push(problem(message, Severity::NotLoaded)),
+            Err(message) => out.problems.push(problem(message)),
         }
     }
     out.themes.sort_by_key(|t| t.name.to_lowercase());
     out
 }
 
-/// Sums up what is in the themes folder (names, sizes and times, two levels
-/// down), so watching it only has to compare one number.
+/// A theme folder's manifest, read safely: from a regular file really in
+/// the folder, and no more of it than a manifest can be.
+fn read_manifest(theme: &Path) -> Result<String, String> {
+    let (file, len) = match safe_fs::open_inside(theme, Path::new(MANIFEST)) {
+        Ok(opened) => opened,
+        Err(safe_fs::OpenError::Missing) => {
+            return Err(format!(
+                "There's no {MANIFEST} in this folder, so it isn't a theme yet."
+            ));
+        }
+        Err(e) => return Err(format!("{MANIFEST} {e}.")),
+    };
+    let too_big = |len: u64| {
+        format!(
+            "{MANIFEST} is {}, far too big for a theme manifest (the most is {} KB).",
+            megabytes(len),
+            MAX_MANIFEST_BYTES / 1024
+        )
+    };
+    if len > MAX_MANIFEST_BYTES {
+        return Err(too_big(len));
+    }
+    // The limit applies to what is read, in case the file grows meanwhile.
+    let bytes = match safe_fs::read_bounded(file, MAX_MANIFEST_BYTES) {
+        Ok(bytes) => bytes,
+        Err(safe_fs::ReadError::TooBig) => return Err(too_big(MAX_MANIFEST_BYTES + 1)),
+        Err(safe_fs::ReadError::Io(e)) => return Err(format!("{MANIFEST} can't be read: {e}.")),
+    };
+    String::from_utf8(bytes).map_err(|_| format!("{MANIFEST} isn't UTF-8 text."))
+}
+
+/// Sums up what is in the themes folder, so watching it only has to compare
+/// one number: the names, and the sizes and times of files, down to where
+/// pictures can be (a theme folder and one folder inside it). Links aren't
+/// followed. Entries are looked at one at a time, at most
+/// [`MAX_WATCHED_ENTRIES`] of them, and combined in a way that doesn't
+/// depend on the order the system lists them in.
 pub fn fingerprint(dir: &Path) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut seen = 0;
-    fn walk(path: &Path, depth: u32, hasher: &mut impl Hasher, seen: &mut usize) {
+    // The themes folder is level 0; theme folders 1; their files 2; files
+    // in a folder inside a theme 3.
+    const DEEPEST: usize = MAX_PICTURE_DEPTH + 1;
+    fn walk(path: &Path, level: usize, budget: &mut usize, sum: &mut u64) {
         let Ok(entries) = fs::read_dir(path) else {
             return;
         };
-        let mut entries: Vec<_> = entries.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            *seen += 1;
-            if *seen > MAX_WATCHED_ENTRIES {
+        for entry in entries.flatten() {
+            if *budget == 0 {
                 return;
             }
-            entry.file_name().hash(hasher);
-            // From the file itself: on Windows the folder's own listing of
-            // sizes and times can lag behind a write.
+            *budget -= 1;
             let path = entry.path();
-            let Ok(meta) = fs::metadata(&path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                // Its name and contents are enough; its own time changes
-                // whenever they do anyway.
-                if depth < 3 {
-                    walk(&path, depth + 1, hasher, seen);
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut hasher);
+            match entry.file_type() {
+                Ok(kind) if kind.is_symlink() => "link".hash(&mut hasher),
+                Ok(kind) if kind.is_dir() => {
+                    "folder".hash(&mut hasher);
+                    if level < DEEPEST {
+                        walk(&path, level + 1, budget, sum);
+                    }
                 }
-            } else {
-                meta.len().hash(hasher);
-                meta.modified().ok().hash(hasher);
+                Ok(_) => {
+                    // From the file itself, not following links: on Windows
+                    // the folder's listing of sizes and times can lag behind.
+                    if let Ok(meta) = fs::symlink_metadata(&path) {
+                        meta.len().hash(&mut hasher);
+                        meta.modified().ok().hash(&mut hasher);
+                    }
+                }
+                Err(_) => {}
             }
+            *sum = sum.wrapping_add(hasher.finish());
         }
     }
-    dir.exists().hash(&mut hasher);
-    walk(dir, 1, &mut hasher, &mut seen);
-    hasher.finish()
+    let mut budget = MAX_WATCHED_ENTRIES;
+    let mut sum = u64::from(dir.exists());
+    walk(dir, 1, &mut budget, &mut sum);
+    sum
 }
 
 /// Decides when the folder should be read again: when it differs from what
@@ -1444,6 +1506,202 @@ mod tests {
             library.poll();
         }
         assert_eq!(library.find("file:ink").unwrap().name, "Ink");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing in a theme folder can lead Feather to files outside it, or
+    /// make it wait.
+    #[test]
+    fn links_and_odd_files_are_refused() {
+        use crate::safe_fs::tests::{link_file, link_folder};
+        let outside = temp_dir("outside");
+        png(&outside.join("bg.png"), 4, 4);
+        fs::write(outside.join(MANIFEST), MINIMAL).unwrap();
+        let dir = temp_dir("links");
+        let theme = dir.join("ink");
+        fs::create_dir_all(&theme).unwrap();
+        fs::write(
+            theme.join(MANIFEST),
+            format!("{MINIMAL}[background]\nimage = \"pictures/bg.png\"\n"),
+        )
+        .unwrap();
+
+        // A theme folder that is a link to one elsewhere.
+        if link_folder(&outside, &dir.join("elsewhere")) {
+            let scan = scan(&dir);
+            let problem = scan
+                .problems
+                .iter()
+                .find(|p| p.folder == "elsewhere")
+                .unwrap();
+            assert!(
+                problem.message.contains("link to another folder"),
+                "{problem:?}"
+            );
+            assert!(scan.themes.iter().all(|t| t.id != "file:elsewhere"));
+            fs::remove_dir(dir.join("elsewhere"))
+                .or_else(|_| fs::remove_file(dir.join("elsewhere")))
+                .unwrap();
+        }
+        // A picture reached through a linked folder inside the theme.
+        if link_folder(&outside, &theme.join("pictures")) {
+            let scan = scan(&dir);
+            let problem = scan.problems.iter().find(|p| p.folder == "ink").unwrap();
+            assert_eq!(problem.severity, Severity::Broken);
+            assert!(
+                problem
+                    .message
+                    .contains("goes through a link (\"pictures\")"),
+                "{problem:?}"
+            );
+            assert_eq!(scan.themes[0].visuals.background, Background::None);
+        }
+        // A manifest that is a link to one elsewhere.
+        let linked = dir.join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        if link_file(&outside.join(MANIFEST), &linked.join(MANIFEST)) {
+            let scan = scan(&dir);
+            let problem = scan.problems.iter().find(|p| p.folder == "linked").unwrap();
+            assert!(
+                problem.message.contains("goes through a link"),
+                "{problem:?}"
+            );
+        }
+        // A manifest that is a folder.
+        let odd = dir.join("odd");
+        fs::create_dir_all(odd.join(MANIFEST)).unwrap();
+        let scan = scan(&dir);
+        let problem = scan.problems.iter().find(|p| p.folder == "odd").unwrap();
+        assert!(
+            problem.message.contains("isn't a regular file"),
+            "{problem:?}"
+        );
+
+        // Pictures deeper than the one folder watching covers.
+        fs::create_dir_all(dir.join("deep").join("a").join("b")).unwrap();
+        let parsed = parse(
+            &format!("{MINIMAL}[background]\nimage = \"a/b/bg.png\"\n"),
+            "file:deep",
+            Some(&dir.join("deep")),
+        )
+        .unwrap();
+        assert!(
+            parsed.broken[0].contains("one folder inside it"),
+            "{:?}",
+            parsed.broken
+        );
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    /// A FIFO in place of a manifest or picture is reported at once; the
+    /// folder is still read.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_never_stalls_reading_the_folder() {
+        let dir = temp_dir("fifo");
+        for (folder, file, text) in [
+            ("pipe", MANIFEST, None),
+            (
+                "picture",
+                "bg.png",
+                Some(format!("{MINIMAL}[background]\nimage = \"bg.png\"\n")),
+            ),
+        ] {
+            let theme = dir.join(folder);
+            fs::create_dir_all(&theme).unwrap();
+            if let Some(text) = text {
+                fs::write(theme.join(MANIFEST), text).unwrap();
+            }
+            let name = std::ffi::CString::new(theme.join(file).to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        }
+        let (tx, rx) = mpsc::channel();
+        let inside = dir.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(scan(&inside));
+        });
+        let scan = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reading stalled on a FIFO");
+        let messages: Vec<&str> = scan.problems.iter().map(|p| p.message.as_str()).collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("theme.toml isn't a regular file")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("\"bg.png\" isn't a regular file")),
+            "{messages:?}"
+        );
+        assert_eq!(scan.themes.len(), 1, "the other theme still loads");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_manifest_that_is_too_big_is_refused_by_what_is_read() {
+        let dir = temp_dir("big-manifest");
+        let theme = dir.join("big");
+        fs::create_dir_all(&theme).unwrap();
+        let mut text = MINIMAL.to_owned();
+        text.push_str(&"# padding\n".repeat((MAX_MANIFEST_BYTES / 10 + 1) as usize));
+        fs::write(theme.join(MANIFEST), text).unwrap();
+        let error = read_manifest(&theme).unwrap_err();
+        assert!(error.contains("far too big"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watching_covers_where_pictures_can_be_and_no_further() {
+        use crate::safe_fs::tests::link_folder;
+        let dir = temp_dir("watch-depth");
+        let pictures = dir.join("ink").join("pictures");
+        fs::create_dir_all(&pictures).unwrap();
+        fs::write(pictures.join("bg.png"), b"one").unwrap();
+        let before = fingerprint(&dir);
+        // An edit to a picture one folder down is seen.
+        fs::write(pictures.join("bg.png"), b"two!").unwrap();
+        let edited = fingerprint(&dir);
+        assert_ne!(before, edited);
+        // Deeper than pictures can be isn't watched (nor read).
+        fs::create_dir_all(pictures.join("deeper")).unwrap();
+        let with_folder = fingerprint(&dir);
+        fs::write(pictures.join("deeper").join("x.png"), b"x").unwrap();
+        assert_eq!(with_folder, fingerprint(&dir));
+        // A linked folder is noticed, but what it links to isn't followed.
+        let outside = temp_dir("watch-outside");
+        if link_folder(&outside, &dir.join("ink").join("linked")) {
+            let linked = fingerprint(&dir);
+            fs::write(outside.join("file.png"), b"x").unwrap();
+            assert_eq!(linked, fingerprint(&dir));
+        }
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_crowded_folder_is_looked_at_only_so_far() {
+        let dir = temp_dir("crowded");
+        for i in 0..MAX_WATCHED_ENTRIES + 20 {
+            fs::write(dir.join(format!("file-{i}.txt")), b"").unwrap();
+        }
+        fs::create_dir_all(dir.join("ink")).unwrap();
+        fs::write(dir.join("ink").join(MANIFEST), MINIMAL).unwrap();
+        let started = std::time::Instant::now();
+        let print = fingerprint(&dir);
+        assert_eq!(print, fingerprint(&dir), "stable while nothing changes");
+        let scan = scan(&dir);
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(
+            scan.problems
+                .iter()
+                .any(|p| p.message.contains("more than 4000 entries")),
+            "{:?}",
+            scan.problems
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

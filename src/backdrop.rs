@@ -18,10 +18,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
+use crate::safe_fs;
 use crate::theme::{self, Palette, Surface};
 use crate::theme_files::{
-    Background, FileTheme, Fit, ImageFile, ImageKind, MAX_IMAGE_SIDE, MAX_SVG_BYTES, Position,
-    Visuals,
+    Background, FileTheme, Fit, ImageFile, ImageKind, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE,
+    MAX_SVG_BYTES, Position, Visuals,
 };
 use crate::themes::{contrast, mix};
 use crate::water;
@@ -402,27 +403,22 @@ pub fn place_character(rect: Rect, size: egui::Vec2, position: Position, height:
 
 /// Reads a picture, no bigger than `side` pixels on its longer side.
 fn decode(file: &ImageFile, side: u32) -> Result<Picture, String> {
+    let limit = match file.kind {
+        ImageKind::Svg => MAX_SVG_BYTES,
+        ImageKind::Raster => MAX_IMAGE_BYTES,
+    };
+    // Opened again the safe way: the file may have changed since the theme
+    // was read.
+    let (handle, _) =
+        safe_fs::open_inside(&file.dir, &file.relative).map_err(|e| format!("it {e}"))?;
+    let bytes = safe_fs::read_bounded(handle, limit).map_err(|e| match e {
+        safe_fs::ReadError::TooBig => format!("it is bigger than {} MB", limit / (1024 * 1024)),
+        safe_fs::ReadError::Io(e) => e.to_string(),
+    })?;
     let image = match file.kind {
-        ImageKind::Svg => {
-            let bytes = std::fs::read(&file.path).map_err(|e| e.to_string())?;
-            if bytes.len() as u64 > MAX_SVG_BYTES {
-                return Err("it is too big".to_owned());
-            }
-            // No access to other files: an SVG can only draw what is in it.
-            let options = resvg::usvg::Options::default();
-            egui_extras::image::load_svg_bytes_with_size(
-                &bytes,
-                SizeHint::Size {
-                    width: side,
-                    height: side,
-                    maintain_aspect_ratio: true,
-                },
-                &options,
-            )?
-        }
+        ImageKind::Svg => rasterize_svg(&bytes, side)?,
         ImageKind::Raster => {
-            let mut reader = image::ImageReader::open(&file.path)
-                .map_err(|e| e.to_string())?
+            let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
                 .with_guessed_format()
                 .map_err(|e| e.to_string())?;
             let mut limits = image::Limits::default();
@@ -443,6 +439,121 @@ fn decode(file: &ImageFile, side: u32) -> Result<Picture, String> {
     };
     let samples = samples(&image);
     Ok(Picture { image, samples })
+}
+
+/// The most elements an SVG may have (counted roughly, by its `<`s).
+const MAX_SVG_ELEMENTS: usize = 200_000;
+/// The largest picture an SVG may embed, in pixels on a side.
+const MAX_EMBEDDED_SIDE: u32 = 4096;
+/// The most pixels all of an SVG's embedded pictures may add up to.
+const MAX_EMBEDDED_PIXELS: u64 = 32 * 1024 * 1024;
+
+/// Draws an SVG no bigger than `side` pixels on its longer side, with only
+/// what is inside it: links to other files or addresses aren't followed, a
+/// compressed (`.svgz`) file isn't unpacked, and embedded pictures must be
+/// PNG, JPEG, GIF or WebP within size limits. Anything else is an error
+/// that says what was found.
+fn rasterize_svg(bytes: &[u8], side: u32) -> Result<ColorImage, String> {
+    use resvg::usvg::{ImageHrefResolver, ImageKind as Embedded, Options};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return Err("it is a compressed SVG (.svgz); save it as a plain SVG".to_owned());
+    }
+    if bytecount(bytes, b'<') > MAX_SVG_ELEMENTS {
+        return Err(format!(
+            "it has more than {MAX_SVG_ELEMENTS} elements; simplify it"
+        ));
+    }
+    let problem: Arc<Mutex<Option<String>>> = Arc::default();
+    let note = {
+        let problem = problem.clone();
+        move |message: String| {
+            let mut slot = problem
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.get_or_insert(message);
+        }
+    };
+    let pixels = Arc::new(AtomicU64::new(0));
+    let image_href_resolver = ImageHrefResolver {
+        resolve_data: Box::new({
+            let note = note.clone();
+            move |_mime, data, _options| {
+                let format = image::guess_format(&data).ok();
+                let dimensions = image::ImageReader::new(std::io::Cursor::new(&data[..]))
+                    .with_guessed_format()
+                    .ok()
+                    .and_then(|r| r.into_dimensions().ok());
+                let kind = match format {
+                    Some(image::ImageFormat::Png) => Embedded::PNG(data),
+                    Some(image::ImageFormat::Jpeg) => Embedded::JPEG(data),
+                    Some(image::ImageFormat::Gif) => Embedded::GIF(data),
+                    Some(image::ImageFormat::WebP) => Embedded::WEBP(data),
+                    _ => {
+                        note(
+                            "it embeds a picture that isn't PNG, JPEG, GIF or WebP (an SVG \
+                             inside an SVG, say)"
+                                .to_owned(),
+                        );
+                        return None;
+                    }
+                };
+                let Some((w, h)) = dimensions else {
+                    note("it embeds a picture that can't be read".to_owned());
+                    return None;
+                };
+                if w.max(h) > MAX_EMBEDDED_SIDE {
+                    note(format!(
+                        "it embeds a {w} × {h} picture; embedded pictures can be up to \
+                         {MAX_EMBEDDED_SIDE} pixels on a side"
+                    ));
+                    return None;
+                }
+                let total = pixels.fetch_add(u64::from(w) * u64::from(h), Ordering::Relaxed)
+                    + u64::from(w) * u64::from(h);
+                if total > MAX_EMBEDDED_PIXELS {
+                    note("its embedded pictures are too big all together".to_owned());
+                    return None;
+                }
+                Some(kind)
+            }
+        }),
+        resolve_string: Box::new(move |href, _options| {
+            let href: String = href.chars().take(80).collect();
+            note(format!(
+                "it links to \"{href}\"; an SVG in a theme can only show what is inside it, so \
+                 embed pictures or draw them as shapes"
+            ));
+            None
+        }),
+    };
+    let options = Options {
+        image_href_resolver,
+        ..Options::default()
+    };
+    let image = egui_extras::image::load_svg_bytes_with_size(
+        bytes,
+        SizeHint::Size {
+            width: side,
+            height: side,
+            maintain_aspect_ratio: true,
+        },
+        &options,
+    )?;
+    let found = problem
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    match found {
+        Some(problem) => Err(problem),
+        None => Ok(image),
+    }
+}
+
+fn bytecount(bytes: &[u8], byte: u8) -> usize {
+    bytes.iter().filter(|b| **b == byte).count()
 }
 
 /// An even spread of a picture's colors, with their alpha.
@@ -593,6 +704,8 @@ mod tests {
         )
         .unwrap();
         let file = |path: &std::path::Path, kind| ImageFile {
+            dir: path.parent().unwrap().to_owned(),
+            relative: path.file_name().unwrap().into(),
             path: path.to_owned(),
             kind,
             len: 0,
@@ -714,6 +827,117 @@ mod tests {
             let gap = normal.average(Rect::from_min_size(pos2(152.0, 150.0), vec2(4.0, 20.0)));
             assert!(gap.b() > gap.r() + 60, "{mode}: gap {gap:?}");
         }
+    }
+
+    fn base64(bytes: &[u8]) -> String {
+        const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = (u32::from(chunk[0]) << 16)
+                | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*chunk.get(2).unwrap_or(&0));
+            for k in 0..4 {
+                if k <= chunk.len() {
+                    out.push(ABC[(n >> (18 - 6 * k) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 255, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    fn svg_with_image(href: &str) -> Vec<u8> {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+             width=\"20\" height=\"20\"><rect width=\"20\" height=\"10\" fill=\"#0f0\"/>\
+             <image width=\"20\" height=\"10\" y=\"10\" xlink:href=\"{href}\"/></svg>"
+        )
+        .into_bytes()
+    }
+
+    /// An SVG only ever draws what is inside it, within limits.
+    #[test]
+    fn svgs_cant_reach_outside_or_around_the_limits() {
+        // A small embedded PNG is fine.
+        let small = format!("data:image/png;base64,{}", base64(&png_bytes(4, 4)));
+        let image = rasterize_svg(&svg_with_image(&small), 40).unwrap();
+        assert_eq!(image.size, [40, 40]);
+
+        // A real file next door is never read.
+        let dir = crate::safe_fs::tests::temp_dir("svg-href");
+        std::fs::write(dir.join("secret.png"), png_bytes(4, 4)).unwrap();
+        for href in [
+            dir.join("secret.png").to_string_lossy().into_owned(),
+            "secret.png".to_owned(),
+            "https://example.com/a.png".to_owned(),
+        ] {
+            let error = rasterize_svg(&svg_with_image(&href), 40).unwrap_err();
+            assert!(error.contains("it links to"), "{href}: {error}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // An embedded picture too big to decode safely.
+        let huge = format!("data:image/png;base64,{}", base64(&png_bytes(5000, 1)));
+        let error = rasterize_svg(&svg_with_image(&huge), 40).unwrap_err();
+        assert!(error.contains("embeds a 5000 × 1 picture"), "{error}");
+
+        // An SVG inside the SVG (which could itself be compressed).
+        let inner = base64(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>");
+        let nested = format!("data:image/svg+xml;base64,{inner}");
+        let error = rasterize_svg(&svg_with_image(&nested), 40).unwrap_err();
+        assert!(error.contains("isn't PNG, JPEG, GIF or WebP"), "{error}");
+
+        // A compressed SVG isn't unpacked.
+        let error = rasterize_svg(&[0x1f, 0x8b, 8, 0, 0, 0], 40).unwrap_err();
+        assert!(error.contains("compressed SVG"), "{error}");
+
+        // Nor is one with an absurd number of elements drawn.
+        let many = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>",
+            "<g/>".repeat(MAX_SVG_ELEMENTS + 1)
+        );
+        assert!(
+            rasterize_svg(many.as_bytes(), 40)
+                .unwrap_err()
+                .contains("elements")
+        );
+    }
+
+    /// Decoding goes through the same checks as reading the theme did: a
+    /// picture swapped for a link afterwards isn't followed.
+    #[test]
+    fn decoding_refuses_a_picture_that_became_a_link() {
+        let outside = crate::safe_fs::tests::temp_dir("decode-outside");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]))
+            .save(outside.join("bg.png"))
+            .unwrap();
+        let dir = crate::safe_fs::tests::temp_dir("decode-link");
+        if crate::safe_fs::tests::link_folder(&outside, &dir.join("pictures")) {
+            let file = ImageFile {
+                dir: dir.clone(),
+                relative: "pictures/bg.png".into(),
+                path: dir.join("pictures/bg.png"),
+                kind: ImageKind::Raster,
+                len: 0,
+                modified: None,
+            };
+            let error = decode(&file, 64).err().unwrap();
+            assert!(error.contains("goes through a link"), "{error}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     /// Runs one frame without a window, as a renderer would.

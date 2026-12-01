@@ -24,7 +24,7 @@ every open Feather window. Nobody needs to restart Feather.
   ones they confirm they have the right to use. Don't fetch images from the
   web without asking.
 - SVGs you write must be self-contained: no links to other files or websites,
-  no scripts.
+  no scripts. Don't create symbolic links or shortcuts in the theme folder.
 - If the person's request is unclear (which mode, which colours, what
   picture), make a sensible choice, say what you chose, and offer to change it.
 
@@ -182,11 +182,18 @@ theme from loading until it's fixed.
 - Recommended: backgrounds 2560 × 1440 (16:9, since windows are usually
   wide); characters about 1200 to 1600 pixels tall, cropped close, with a
   transparent background, facing into the window (for `"right"`, facing left).
-- Names are relative to the theme's folder (`"background.jpg"`, or
-  `"pictures/background.jpg"`). They can't start at a drive or a `/`, or go up
-  with `..`.
-- SVGs are drawn without access to other files, so everything must be inside
-  the SVG. Text in an SVG may not show; draw it as paths. Give the SVG a
+- Names are relative to the theme's folder: a picture goes in the folder
+  itself (`"background.jpg"`) or in one folder inside it
+  (`"pictures/background.jpg"`), no deeper. Names can't start at a drive or a
+  `/`, or go up with `..`.
+- Everything must really be in the folder: Feather refuses symbolic links,
+  Windows junctions and anything that isn't a regular file, whether it's the
+  theme folder, `theme.toml` or a picture.
+- SVGs are drawn with only what is inside them. An SVG that links to another
+  file or a web address is reported as a problem, not drawn. Embedded
+  pictures (`data:` URLs) must be PNG, JPEG, GIF or WebP, at most 4096 pixels
+  on a side; an SVG inside an SVG isn't drawn. Compressed `.svgz` files aren't
+  supported. Text in an SVG may not show; draw it as paths. Give the SVG a
   `viewBox`, a `width` and a `height`, leave its background transparent, and
   keep it simple (at most a few hundred shapes).
 

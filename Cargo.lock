@@ -928,6 +928,7 @@ dependencies = [
  "egui_extras",
  "flate2",
  "image",
+ "libc",
  "pollster 0.4.0",
  "portable-pty",
  "resvg",

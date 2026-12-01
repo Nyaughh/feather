@@ -180,10 +180,18 @@ theme, keeps the panels more solid than asked.
 | Recommended | 2560 × 1440 (16:9), or larger for 4K screens | about 1200–1600 pixels tall |
 | Kept at most | 3840 pixels on the longer side | 2048 pixels on the longer side |
 
-Picture names are relative to the theme's folder and can be in a subfolder
-(`"pictures/bg.png"`), but can't start at a drive or go up with `..`. SVGs are
-drawn without access to other files, so embed anything they use. Pictures are
-decoded away from the window, and only for the theme in use.
+Picture names are relative to the theme's folder. A picture can be in the
+folder itself or in one folder inside it (`"pictures/bg.png"`), not deeper,
+and names can't start at a drive or go up with `..`. The theme folder, its
+manifest and its pictures must really be there: symbolic links and Windows
+junctions are refused, as are files that aren't regular files.
+
+SVGs are drawn with only what is inside them. One that links to another file
+or a web address is reported rather than drawn, so embed what it uses. Embedded
+pictures must be PNG, JPEG, GIF or WebP, at most 4096 pixels on a side; an SVG
+inside an SVG isn't drawn. Compressed SVGs (`.svgz`) aren't supported; save
+them as plain SVG. Pictures are decoded away from the window, and only for the
+theme in use.
 
 ## Keeping text readable
 

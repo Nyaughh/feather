@@ -13,6 +13,7 @@ mod instance;
 mod markdown;
 #[cfg(test)]
 mod offscreen;
+mod safe_fs;
 mod settings;
 mod shell_command;
 mod store;
