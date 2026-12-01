@@ -115,6 +115,22 @@ mod platform {
         }
     }
 
+    /// Whether `name` in `dir` is a symbolic link, without following it.
+    fn is_link_at(dir: &OwnedFd, name: &CString) -> bool {
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `stat` is written by fstatat before it is read, and only
+        // read when the call succeeded.
+        let ok = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == 0;
+        ok && (unsafe { stat.assume_init() }.st_mode & libc::S_IFMT) == libc::S_IFLNK
+    }
+
     pub fn open(root: &Path, parts: &[&OsStr]) -> Result<File, OpenError> {
         // The root is trusted, links and all.
         let root = CString::new(root.as_os_str().as_bytes()).map_err(|_| OpenError::Outside)?;
@@ -139,12 +155,20 @@ mod platform {
                 } else {
                     libc::O_DIRECTORY
                 };
-            let next = open_at(Some(&dir), &c_name(part)?, flags).map_err(|e| {
+            let name = c_name(part)?;
+            let next = open_at(Some(&dir), &name, flags).map_err(|e| {
                 match e.raw_os_error() {
                     Some(libc::ENOENT) => OpenError::Missing,
-                    // O_NOFOLLOW on a link: ELOOP (Linux, macOS) or EMLINK (BSDs).
-                    Some(libc::ELOOP) | Some(libc::EMLINK) => OpenError::Link(shown(parts, i)),
-                    Some(libc::ENOTDIR) => OpenError::NotAFile,
+                    // O_NOFOLLOW on a link: ELOOP (Linux, macOS) or EMLINK
+                    // (BSDs); with O_DIRECTORY too, ENOTDIR. Either way it was
+                    // refused; this only works out what to call it.
+                    Some(libc::ELOOP | libc::EMLINK | libc::ENOTDIR) => {
+                        if is_link_at(&dir, &name) {
+                            OpenError::Link(shown(parts, i))
+                        } else {
+                            OpenError::NotAFile
+                        }
+                    }
                     _ => OpenError::Io(e),
                 }
             })?;
