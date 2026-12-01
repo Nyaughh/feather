@@ -11,7 +11,7 @@
 
 use eframe::egui::{
     self, ColorImage, Vec2,
-    load::{BytesPoll, ImageLoadResult, ImageLoader, ImagePoll, SizeHint},
+    load::{Bytes, BytesPoll, ImageLoadResult, ImageLoader, ImagePoll, SizeHint},
     mutex::Mutex,
 };
 use std::collections::HashMap;
@@ -58,12 +58,13 @@ pub fn install(ctx: &egui::Context) -> Arc<Loader> {
     loader
 }
 
-/// The `file://` address of `path`, in the form egui's file loader reads.
+/// The `file://` address of `path`. Feather's loader reads it back as
+/// exactly this path, whatever else is in the folder (see [`Scope::local`]).
 ///
 /// On Windows that is `file:///C:/dir/a.png`, or `file://server/share/a.png`
-/// for a network share. `format!("file://{}", path.display())` gives
-/// `file://C:\dir\a.png` there, which the loader takes for a share on a server
-/// called "C:", so the image never loads.
+/// for a network share. (`format!("file://{}", path.display())` gives
+/// `file://C:\dir\a.png`, which egui's own file loader takes for a share on
+/// a server called "C:", so the image never loads.)
 pub fn file_uri(path: &Path) -> String {
     let path = path.to_string_lossy();
     if cfg!(windows) {
@@ -113,9 +114,9 @@ fn is_bare_windows_path(path: &str) -> bool {
     path.contains('\\') || path.as_bytes().get(1) == Some(&b':')
 }
 
-/// Escapes what would otherwise be read as part of the address rather than
-/// the path. egui's file loader decodes these when the path as written is not
-/// there.
+/// Escapes what would otherwise be read as an escape, a query or a fragment
+/// rather than as part of the path. An address is decoded exactly once, so
+/// this round-trips every path.
 fn escape(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {
@@ -129,26 +130,66 @@ fn escape(path: &str) -> String {
     out
 }
 
-/// Whether the file a `file://` address names is there, looked for the way
-/// egui's file loader looks: as written, then percent-decoded. `path` is what
-/// follows the scheme.
-fn file_exists(path: &str) -> bool {
-    let to_path = |path: &str| {
-        PathBuf::from(if cfg!(windows) {
-            windows_uri_path(path)
-        } else {
-            path.to_owned()
-        })
+/// The file the part of a `file://` address after the scheme names,
+/// percent-decoded once when `decode` is set.
+fn uri_path(path: &str, decode: bool) -> PathBuf {
+    let path = if decode {
+        percent_decode(path)
+    } else {
+        path.into()
     };
-    to_path(path).exists() || to_path(&percent_decode(path)).exists()
+    PathBuf::from(if cfg!(windows) {
+        windows_uri_path(&path)
+    } else {
+        path.into_owned()
+    })
 }
 
-/// The Windows path a `file://` address names, as egui's file loader reads it.
+/// The Windows path the part of a `file://` address after the scheme names.
 fn windows_uri_path(path: &str) -> String {
     match path.strip_prefix('/') {
         Some(local) => local.to_owned(),
         None => format!("//{path}"),
     }
+}
+
+/// The address without a query (`?raw=true`) or fragment.
+fn without_query(address: &str) -> &str {
+    address.split(['?', '#']).next().unwrap_or(address)
+}
+
+/// `rel`, already decoded, inside `root`; `None` when it would leave it by
+/// being absolute, naming a drive, or climbing out with `..`.
+fn inside(root: &Path, rel: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut path = root.to_path_buf();
+    let mut depth = 0usize;
+    for part in Path::new(rel).components() {
+        match part {
+            Component::Normal(part) => {
+                path.push(part);
+                depth += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => {
+                path.pop();
+                depth -= 1;
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(path)
+}
+
+/// Where an image's bytes come from.
+#[derive(Debug, PartialEq)]
+enum Source {
+    /// Exactly this file, read by [`Loader`] itself.
+    File(PathBuf),
+    /// Anything egui's loaders fetch: the web, or bytes built into the app.
+    Uri(String),
+    /// Nowhere: an address that would leave the repository.
+    Nowhere,
 }
 
 /// What addresses are resolved against: the open repository.
@@ -160,53 +201,67 @@ struct Scope {
 }
 
 impl Scope {
-    /// Turns the address a document gave into one that can be fetched.
-    fn resolve(&self, uri: &str) -> String {
+    /// Where the image a document addressed this way really is.
+    fn resolve(&self, uri: &str) -> Source {
         if let Some(path) = uri.strip_prefix("file://") {
             return self.local(path);
         }
         if let Some(found) = self.github_file(uri) {
             return found;
         }
-        uri.to_owned()
+        Source::Uri(uri.to_owned())
     }
 
-    /// `path` is the part of a `file://` address after the scheme.
-    fn local(&self, path: &str) -> String {
-        // `format!("file://{}", path.display())` gives these, and egui would
-        // read `C:\dir` as a network share. Left unescaped, so "?raw=true"
-        // after one is still dropped below.
-        let bare;
-        let path = if cfg!(windows) && is_bare_windows_path(path) {
-            bare = windows_uri_path_from(path, str::to_owned);
-            bare.as_str()
+    /// `path` is the part of a `file://` address after the scheme. It is
+    /// decoded exactly once, as a browser would, so the address of a file
+    /// named `a#b.png` cannot be read as `a%23b.png` or the other way round.
+    fn local(&self, path: &str) -> Source {
+        // `format!("file://{}", path.display())` gives these on Windows:
+        // a path as it is written, not an address to decode.
+        let bare = cfg!(windows) && is_bare_windows_path(path);
+        let owned;
+        let path = if bare {
+            owned = windows_uri_path_from(path, str::to_owned);
+            owned.as_str()
         } else {
             path
         };
-        if file_exists(path) {
-            return format!("file://{path}");
-        }
-        // "?raw=true" and the like mean something to GitHub, not to a disk.
-        let path = path.split(['?', '#']).next().unwrap_or(path);
+        let decoded = |text: &str| -> String {
+            if bare {
+                text.to_owned()
+            } else {
+                percent_decode(text).into_owned()
+            }
+        };
         // The viewer puts the document's folder in front of every relative
         // address, so one that began with "/" now has "//" in it. GitHub reads
-        // those from the top of the repository.
-        match path.split_once("//") {
-            Some((_, rest)) if !self.root.as_os_str().is_empty() => {
-                file_uri(&self.root.join(percent_decode(rest).as_ref()))
+        // those from the top of the repository, whatever the document's own
+        // folder holds, and never from outside it.
+        if !self.root.as_os_str().is_empty()
+            && let Some((_, rest)) = path.split_once("//")
+        {
+            if let Some(file) = inside(&self.root, &decoded(rest)).filter(|f| f.exists()) {
+                return Source::File(file);
             }
-            _ => format!("file://{path}"),
+            // "?raw=true" and the like mean something to GitHub, not to a disk.
+            return inside(&self.root, &decoded(without_query(rest)))
+                .map_or(Source::Nowhere, Source::File);
         }
+        let file = uri_path(path, !bare);
+        if file.exists() {
+            return Source::File(file);
+        }
+        Source::File(uri_path(without_query(path), !bare))
     }
 
     /// A link to a file on GitHub, as the file itself: straight from disk when
     /// it is in this repository (which also works for private ones), otherwise
     /// from GitHub's raw file host.
-    fn github_file(&self, uri: &str) -> Option<String> {
+    fn github_file(&self, uri: &str) -> Option<Source> {
         let rest = uri
             .strip_prefix("https://")
             .or_else(|| uri.strip_prefix("http://"))?;
-        let rest = rest.split(['?', '#']).next()?;
+        let rest = without_query(rest);
         let (host, path) = rest.split_once('/')?;
         let mut parts = path.splitn(3, '/');
         let (owner, name, tail) = (parts.next()?, parts.next()?, parts.next()?);
@@ -228,15 +283,19 @@ impl Scope {
             // slashes, so try every split.
             let mut candidate = tail;
             while let Some((_, shorter)) = candidate.split_once('/') {
-                let decoded = percent_decode(shorter);
-                let file = self.root.join(decoded.as_ref());
-                if file.is_file() {
-                    return Some(file_uri(&file));
+                if let Some(file) = inside(&self.root, &percent_decode(shorter))
+                    && file.is_file()
+                {
+                    return Some(Source::File(file));
                 }
                 candidate = shorter;
             }
         }
-        page.then(|| format!("https://raw.githubusercontent.com/{owner}/{name}/{tail}"))
+        page.then(|| {
+            Source::Uri(format!(
+                "https://raw.githubusercontent.com/{owner}/{name}/{tail}"
+            ))
+        })
     }
 }
 
@@ -264,6 +323,14 @@ fn percent_decode(text: &str) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(&out).into_owned().into()
 }
 
+/// A file being read for [`Loader`].
+#[derive(Clone)]
+enum Read {
+    Reading,
+    Ready(Arc<[u8]>),
+    Failed,
+}
+
 enum Raster {
     Decoding,
     Ready(Arc<ColorImage>),
@@ -278,6 +345,10 @@ pub struct Loader {
     /// SVGs, which are drawn afresh for each size they are shown at.
     vectors: Mutex<HashMap<(String, SizeHint), Arc<ColorImage>>>,
     placeholders: Mutex<HashMap<SizeHint, Arc<ColorImage>>>,
+    /// Files from disk, by exact path. Read here rather than by egui's file
+    /// loader, which tries an address both as written and decoded and so can
+    /// open the wrong one of `a#b.png` and `a%23b.png`.
+    files: Arc<Mutex<HashMap<PathBuf, Read>>>,
     options: resvg::usvg::Options<'static>,
 }
 
@@ -309,6 +380,7 @@ impl Loader {
             rasters: Arc::default(),
             vectors: Mutex::default(),
             placeholders: Mutex::default(),
+            files: Arc::default(),
             options,
         }
     }
@@ -342,6 +414,31 @@ impl Loader {
             }
         };
         Ok(ImagePoll::Ready { image })
+    }
+
+    /// The bytes of `path`, read off the UI thread.
+    fn read(&self, ctx: &egui::Context, path: &Path) -> Read {
+        let mut files = self.files.lock();
+        if let Some(read) = files.get(path) {
+            return read.clone();
+        }
+        files.insert(path.to_owned(), Read::Reading);
+        drop(files);
+        let files = self.files.clone();
+        let path = path.to_owned();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let read = match std::fs::read(&path) {
+                Ok(bytes) => Read::Ready(bytes.into()),
+                Err(_) => Read::Failed,
+            };
+            // Unless it was forgotten in the meantime.
+            if let Some(slot) = files.lock().get_mut(&path) {
+                *slot = read;
+            }
+            ctx.request_repaint();
+        });
+        Read::Reading
     }
 
     fn fail(&self, uri: &str, size_hint: SizeHint) -> ImageLoadResult {
@@ -445,10 +542,22 @@ impl ImageLoader for Loader {
 
         let (address, width, height) = wanted_size(uri);
         let source = self.scope.lock().resolve(address);
-        let (bytes, mime) = match ctx.try_load_bytes(&source) {
-            Ok(BytesPoll::Ready { bytes, mime, .. }) => (bytes, mime),
-            Ok(BytesPoll::Pending { size }) => return Ok(ImagePoll::Pending { size }),
-            Err(_) => return self.fail(uri, size_hint),
+        let (bytes, mime, source) = match source {
+            Source::File(path) => match self.read(ctx, &path) {
+                Read::Ready(bytes) => (
+                    Bytes::Shared(bytes),
+                    None,
+                    path.to_string_lossy().into_owned(),
+                ),
+                Read::Reading => return Ok(ImagePoll::Pending { size: None }),
+                Read::Failed => return self.fail(uri, size_hint),
+            },
+            Source::Uri(source) => match ctx.try_load_bytes(&source) {
+                Ok(BytesPoll::Ready { bytes, mime, .. }) => (bytes, mime, source),
+                Ok(BytesPoll::Pending { size }) => return Ok(ImagePoll::Pending { size }),
+                Err(_) => return self.fail(uri, size_hint),
+            },
+            Source::Nowhere => return self.fail(uri, size_hint),
         };
 
         if looks_like_svg(&source, mime.as_deref(), &bytes) {
@@ -500,6 +609,11 @@ impl ImageLoader for Loader {
     }
 
     fn forget(&self, uri: &str) {
+        // The file may have changed: read it again next time.
+        let address = egui::decode_animated_image_uri(uri).map_or(uri, |(uri, _)| uri);
+        if let Source::File(path) = self.scope.lock().resolve(wanted_size(address).0) {
+            self.files.lock().remove(&path);
+        }
         let same = |cached: &str| cached == uri || wanted_size(cached).0 == uri;
         self.rasters.lock().retain(|cached, _| !same(cached));
         self.vectors.lock().retain(|(cached, _), _| !same(cached));
@@ -508,6 +622,7 @@ impl ImageLoader for Loader {
     fn forget_all(&self) {
         self.rasters.lock().clear();
         self.vectors.lock().clear();
+        self.files.lock().clear();
     }
 
     fn has_pending(&self) -> bool {
@@ -515,6 +630,11 @@ impl ImageLoader for Loader {
             .lock()
             .values()
             .any(|raster| matches!(raster, Raster::Decoding))
+            || self
+                .files
+                .lock()
+                .values()
+                .any(|read| matches!(read, Read::Reading))
     }
 
     fn byte_size(&self) -> usize {
@@ -529,7 +649,16 @@ impl ImageLoader for Loader {
             })
             .sum();
         let vectors: usize = self.vectors.lock().values().map(|image| size(image)).sum();
-        rasters + vectors
+        let files: usize = self
+            .files
+            .lock()
+            .values()
+            .map(|read| match read {
+                Read::Ready(bytes) => bytes.len(),
+                Read::Reading | Read::Failed => 0,
+            })
+            .sum();
+        rasters + vectors + files
     }
 }
 
@@ -594,34 +723,36 @@ mod tests {
             root: dir.clone(),
             github: Some("nyaughh/feather".to_owned()),
         };
-        // Compared exactly: egui's file loader cannot read every spelling of
-        // a path (on Windows, `file://C:\x` is a network share).
         let root = folder_uri(&dir);
-        let file = |rel: &str| format!("{root}{rel}");
+        let address = |rel: &str| format!("{root}{rel}");
+        let file = |rel: &str| Source::File(dir.join(rel));
         let resolve = |uri: &str| scope.resolve(uri);
 
-        // Plain relative paths are left alone.
-        assert_eq!(resolve(&file("docs/logo.png")), file("docs/logo.png"));
+        // Plain relative paths, decoded once.
+        assert_eq!(resolve(&address("docs/logo.png")), file("docs/logo.png"));
         assert_eq!(
-            resolve(&file("docs/my shots/a.png")),
+            resolve(&address("docs/./my shots/a.png")),
             file("docs/my shots/a.png")
         );
         assert_eq!(
-            resolve(&file("docs/my%20shots/a.png")),
-            file("docs/my%20shots/a.png")
+            resolve(&address("docs/my%20shots/a.png")),
+            file("docs/my shots/a.png")
         );
         // Query strings are dropped.
         assert_eq!(
-            resolve(&file("docs/logo.png?raw=true")),
+            resolve(&address("docs/logo.png?raw=true")),
             file("docs/logo.png")
         );
         // "/docs/logo.png" written in docs/guide.md means the repository's docs folder.
-        assert_eq!(resolve(&file("docs//docs/logo.png")), file("docs/logo.png"));
         assert_eq!(
-            resolve(&file("docs//docs/my%20shots/a.png?raw=true")),
+            resolve(&address("docs//docs/logo.png")),
+            file("docs/logo.png")
+        );
+        assert_eq!(
+            resolve(&address("docs//docs/my%20shots/a.png?raw=true")),
             file("docs/my shots/a.png")
         );
-        // An address built from a bare Windows path still finds the file there.
+        // An address built from a bare Windows path is read as written.
         if cfg!(windows) {
             let bare = format!("file://{}", dir.display());
             assert_eq!(
@@ -652,7 +783,7 @@ mod tests {
         // Someone else's file page becomes the file.
         assert_eq!(
             scope.resolve("https://github.com/rust-lang/rust/blob/master/logo.png?raw=true"),
-            "https://raw.githubusercontent.com/rust-lang/rust/master/logo.png"
+            Source::Uri("https://raw.githubusercontent.com/rust-lang/rust/master/logo.png".into())
         );
         // Everything else passes through.
         for other in [
@@ -660,9 +791,81 @@ mod tests {
             "https://github.com/user-attachments/assets/1234",
             "https://raw.githubusercontent.com/rust-lang/rust/master/logo.png",
         ] {
-            assert_eq!(scope.resolve(other), other);
+            assert_eq!(scope.resolve(other), Source::Uri(other.into()));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn addresses_from_the_repository_root_stay_in_it() {
+        let parent = scratch("root");
+        let dir = parent.join("repo");
+        std::fs::create_dir_all(dir.join("docs/assets")).unwrap();
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("docs/assets/foo.png"), b"docs").unwrap();
+        std::fs::write(dir.join("assets/foo.png"), b"root").unwrap();
+        std::fs::write(parent.join("secret.png"), b"outside").unwrap();
+        let scope = Scope {
+            root: dir.clone(),
+            github: Some("nyaughh/feather".to_owned()),
+        };
+        let docs = folder_uri(&dir.join("docs"));
+
+        // "/assets/foo.png" in docs/guide.md is the repository's, even though
+        // the document's folder has one by that name too.
+        assert_eq!(
+            scope.resolve(&format!("{docs}/assets/foo.png")),
+            Source::File(dir.join("assets/foo.png"))
+        );
+        assert_eq!(
+            scope.resolve(&format!("{docs}assets/foo.png")),
+            Source::File(dir.join("docs/assets/foo.png"))
+        );
+        // Going up inside the repository is fine.
+        assert_eq!(
+            scope.resolve(&format!("{docs}/docs/../assets/foo.png")),
+            Source::File(dir.join("assets/foo.png"))
+        );
+
+        // Nothing from the root may leave it, before or after decoding.
+        let mut escapes = vec![
+            "/../secret.png".to_owned(),
+            "/..%2Fsecret.png".to_owned(),
+            "/docs/..%2F..%2Fsecret.png".to_owned(),
+            "/%2E%2E/secret.png".to_owned(),
+            format!(
+                "/{}",
+                file_uri(&parent.join("secret.png")).trim_start_matches("file://")
+            ),
+            format!("/{}", escape(&parent.join("secret.png").to_string_lossy())),
+        ];
+        if cfg!(windows) {
+            let secret = parent.join("secret.png").display().to_string();
+            escapes.push(format!(
+                "/{}",
+                secret.replace(std::path::MAIN_SEPARATOR, "%5C")
+            ));
+            escapes.push("/..%5Csecret.png".to_owned());
+            escapes.push(format!("/{}", &secret[..2]));
+        }
+        for escape in escapes {
+            let address = format!("{docs}{escape}");
+            let resolved = scope.resolve(&address);
+            assert_eq!(resolved, Source::Nowhere, "{address}");
+        }
+        // Nor may a link to this repository on GitHub.
+        for link in [
+            "https://github.com/Nyaughh/feather/blob/main/..%2Fsecret.png",
+            "https://github.com/Nyaughh/feather/blob/main/%2E%2E/secret.png",
+            "https://raw.githubusercontent.com/nyaughh/feather/main/..%2Fsecret.png",
+        ] {
+            let resolved = scope.resolve(link);
+            assert!(
+                !matches!(resolved, Source::File(_)),
+                "{link} -> {resolved:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]
@@ -875,6 +1078,68 @@ mod tests {
         std::fs::write(dir.join("junk.png"), b"<html>Not found</html>").unwrap();
         let junk = load(&ctx, &file_uri(&dir.join("junk.png")));
         assert!(is_placeholder(&loader, &junk));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_file_loads_as_itself_beside_its_escaped_twin() {
+        // A plain folder name: escaping one would hide the twin from a
+        // loader that tries the address as written first.
+        let dir = std::env::temp_dir().join(format!("feather-twins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut twins = vec![
+            ("a#b.png", "a%23b.png"),
+            ("a%b.png", "a%25b.png"),
+            ("a b.png", "a%20b.png"),
+            ("a#1.png", "a%231.png"),
+        ];
+        // Windows has no `?` in file names.
+        if !cfg!(windows) {
+            twins.push(("a?b.png", "a%3Fb.png"));
+        }
+        let (ctx, loader) = headless();
+        let mut width = 1;
+        for (plain, escaped) in twins {
+            // A different size for each, so each can be told apart.
+            let mut sizes = Vec::new();
+            for name in [plain, escaped] {
+                width += 1;
+                image::RgbaImage::from_pixel(width, 3, image::Rgba(COLOUR))
+                    .save_with_format(dir.join(name), image::ImageFormat::Png)
+                    .unwrap();
+                sizes.push((name, [width as usize, 3]));
+            }
+            for (name, size) in sizes {
+                let file = crate::document::load(&dir.join(name), name);
+                let image = load(&ctx, &file.uri());
+                assert!(!is_placeholder(&loader, &image), "{name}");
+                assert_eq!(image.size, size, "{name} loaded its twin");
+                // And from a document in the same folder, by its own name escaped.
+                let image = load(&ctx, &format!("{}{}", folder_uri(&dir), escape(name)));
+                assert_eq!(image.size, size, "{name} from a document");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edited_image_is_read_again_once_forgotten() {
+        let dir = scratch("edited");
+        let path = dir.join("a.png");
+        let save = |width| {
+            image::RgbaImage::from_pixel(width, 3, image::Rgba(COLOUR))
+                .save_with_format(&path, image::ImageFormat::Png)
+                .unwrap();
+        };
+        let (ctx, _loader) = headless();
+        save(2);
+        let uri = crate::document::load(&path, "a.png").uri();
+        assert_eq!(load(&ctx, &uri).size, [2, 3]);
+        save(5);
+        // What the app does when it sees the file change.
+        ctx.forget_image(&uri);
+        assert_eq!(load(&ctx, &uri).size, [5, 3]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
