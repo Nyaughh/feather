@@ -17,6 +17,7 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Marks a display size carried in an image's address. See [`sized`].
 const SIZE_MARK: &str = "#feather:";
@@ -166,7 +167,12 @@ fn inside(root: &Path, rel: &str) -> Option<PathBuf> {
     let mut depth = 0usize;
     for part in Path::new(rel).components() {
         match part {
-            Component::Normal(part) => {
+            // Pushed alone, a part must still be just a name. On Windows
+            // "C:b" in the middle of a path is one, but pushing it would
+            // replace everything before it with drive C.
+            Component::Normal(part)
+                if Path::new(part).components().eq([Component::Normal(part)]) =>
+            {
                 path.push(part);
                 depth += 1;
             }
@@ -175,10 +181,45 @@ fn inside(root: &Path, rel: &str) -> Option<PathBuf> {
                 path.pop();
                 depth -= 1;
             }
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+            Component::Normal(_)
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => return None,
         }
     }
-    Some(path)
+    path.starts_with(root).then_some(path)
+}
+
+/// A number for each read and decode started, so that a late result can tell
+/// whether its slot is still waiting for it.
+fn next_job() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A cache entry that may be waiting on a job in another thread.
+trait Slot {
+    /// The job it is waiting for, if any.
+    fn job(&self) -> Option<u64>;
+}
+
+/// Puts the result of `job` in the slot at `key`, but only if that slot is
+/// still waiting for that very job: not if it was forgotten in the meantime,
+/// or forgotten and started again (an edited file being read anew). Returns
+/// whether it did.
+fn publish<K, Q, V>(slots: &Mutex<HashMap<K, V>>, key: &Q, job: u64, value: V) -> bool
+where
+    K: std::borrow::Borrow<Q> + Eq + std::hash::Hash,
+    Q: Eq + std::hash::Hash + ?Sized,
+    V: Slot,
+{
+    match slots.lock().get_mut(key) {
+        Some(slot) if slot.job() == Some(job) => {
+            *slot = value;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Where an image's bytes come from.
@@ -326,16 +367,36 @@ fn percent_decode(text: &str) -> std::borrow::Cow<'_, str> {
 /// A file being read for [`Loader`].
 #[derive(Clone)]
 enum Read {
-    Reading,
+    /// Being read by the job numbered so.
+    Reading(u64),
     Ready(Arc<[u8]>),
     Failed,
 }
 
+impl Slot for Read {
+    fn job(&self) -> Option<u64> {
+        match self {
+            Read::Reading(job) => Some(*job),
+            Read::Ready(_) | Read::Failed => None,
+        }
+    }
+}
+
 enum Raster {
-    Decoding,
+    /// Being decoded by the job numbered so.
+    Decoding(u64),
     Ready(Arc<ColorImage>),
     /// Could not be fetched or decoded. Drawn as the placeholder.
     Failed,
+}
+
+impl Slot for Raster {
+    fn job(&self) -> Option<u64> {
+        match self {
+            Raster::Decoding(job) => Some(*job),
+            Raster::Ready(_) | Raster::Failed => None,
+        }
+    }
 }
 
 pub struct Loader {
@@ -422,7 +483,8 @@ impl Loader {
         if let Some(read) = files.get(path) {
             return read.clone();
         }
-        files.insert(path.to_owned(), Read::Reading);
+        let job = next_job();
+        files.insert(path.to_owned(), Read::Reading(job));
         drop(files);
         let files = self.files.clone();
         let path = path.to_owned();
@@ -432,13 +494,10 @@ impl Loader {
                 Ok(bytes) => Read::Ready(bytes.into()),
                 Err(_) => Read::Failed,
             };
-            // Unless it was forgotten in the meantime.
-            if let Some(slot) = files.lock().get_mut(&path) {
-                *slot = read;
-            }
+            publish(&files, path.as_path(), job, read);
             ctx.request_repaint();
         });
-        Read::Reading
+        Read::Reading(job)
     }
 
     fn fail(&self, uri: &str, size_hint: SizeHint) -> ImageLoadResult {
@@ -529,7 +588,7 @@ impl ImageLoader for Loader {
                     image: image.clone(),
                 });
             }
-            Some(Raster::Decoding) => return Ok(ImagePoll::Pending { size: None }),
+            Some(Raster::Decoding(_)) => return Ok(ImagePoll::Pending { size: None }),
             Some(Raster::Failed) => return self.placeholder(size_hint),
             None => {}
         }
@@ -549,7 +608,7 @@ impl ImageLoader for Loader {
                     None,
                     path.to_string_lossy().into_owned(),
                 ),
-                Read::Reading => return Ok(ImagePoll::Pending { size: None }),
+                Read::Reading(_) => return Ok(ImagePoll::Pending { size: None }),
                 Read::Failed => return self.fail(uri, size_hint),
             },
             Source::Uri(source) => match ctx.try_load_bytes(&source) {
@@ -586,23 +645,21 @@ impl ImageLoader for Loader {
         }
 
         // Decoding a large screenshot takes long enough to notice: not on this thread.
-        self.rasters.lock().insert(uri.to_owned(), Raster::Decoding);
+        let job = next_job();
+        self.rasters
+            .lock()
+            .insert(uri.to_owned(), Raster::Decoding(job));
         let rasters = self.rasters.clone();
         let key = uri.to_owned();
         let ctx = ctx.clone();
         let pixels_per_point = ctx.pixels_per_point();
         let max_side = ctx.input(|i| i.max_texture_side).min(8192) as u32;
         std::thread::spawn(move || {
-            let result = decode(&bytes, width, height, pixels_per_point, max_side);
-            let mut rasters = rasters.lock();
-            // Unless it was forgotten in the meantime.
-            if let Some(slot) = rasters.get_mut(&key) {
-                *slot = match result {
-                    Ok(image) => Raster::Ready(Arc::new(image)),
-                    Err(_) => Raster::Failed,
-                };
-            }
-            drop(rasters);
+            let raster = match decode(&bytes, width, height, pixels_per_point, max_side) {
+                Ok(image) => Raster::Ready(Arc::new(image)),
+                Err(_) => Raster::Failed,
+            };
+            publish(&rasters, key.as_str(), job, raster);
             ctx.request_repaint();
         });
         Ok(ImagePoll::Pending { size: None })
@@ -629,12 +686,12 @@ impl ImageLoader for Loader {
         self.rasters
             .lock()
             .values()
-            .any(|raster| matches!(raster, Raster::Decoding))
+            .any(|raster| matches!(raster, Raster::Decoding(_)))
             || self
                 .files
                 .lock()
                 .values()
-                .any(|read| matches!(read, Read::Reading))
+                .any(|read| matches!(read, Read::Reading(_)))
     }
 
     fn byte_size(&self) -> usize {
@@ -645,7 +702,7 @@ impl ImageLoader for Loader {
             .values()
             .map(|raster| match raster {
                 Raster::Ready(image) => size(image),
-                Raster::Decoding | Raster::Failed => 0,
+                Raster::Decoding(_) | Raster::Failed => 0,
             })
             .sum();
         let vectors: usize = self.vectors.lock().values().map(|image| size(image)).sum();
@@ -655,7 +712,7 @@ impl ImageLoader for Loader {
             .values()
             .map(|read| match read {
                 Read::Ready(bytes) => bytes.len(),
-                Read::Reading | Read::Failed => 0,
+                Read::Reading(_) | Read::Failed => 0,
             })
             .sum();
         rasters + vectors + files
@@ -1144,6 +1201,113 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_looks_like_a_drive_stays_inside_the_root() {
+        let root = std::env::temp_dir().join("feather-root");
+        for rel in [
+            "a/C:b.png",
+            "a/C:/b.png",
+            "docs/C:",
+            "a/c:..",
+            "a/D:x/y.png",
+        ] {
+            if cfg!(windows) {
+                // Pushed alone, "C:b.png" would have replaced the root with
+                // drive C.
+                assert_eq!(inside(&root, rel), None, "{rel}");
+            } else {
+                // Elsewhere ":" is just a letter in a name.
+                let found = inside(&root, rel).unwrap();
+                assert!(found.starts_with(&root), "{rel}");
+            }
+        }
+        if cfg!(windows) {
+            let mut pushed = root.clone();
+            pushed.push("C:b.png");
+            assert!(!pushed.starts_with(&root), "what this guards against");
+        }
+        // Ordinary names are kept as they are.
+        assert_eq!(
+            inside(&root, "docs/./a b/../c.png"),
+            Some(root.join("docs").join("c.png"))
+        );
+        // And through a document's address.
+        let scope = Scope {
+            root: root.clone(),
+            github: None,
+        };
+        let docs = folder_uri(&root.join("docs"));
+        for rel in [
+            "/docs/C:secret.png",
+            "/docs/C:%2Fsecret.png",
+            "/a/C:%5Cx.png",
+        ] {
+            let resolved = scope.resolve(&format!("{docs}{rel}"));
+            if cfg!(windows) {
+                assert_eq!(resolved, Source::Nowhere, "{rel}");
+            } else {
+                assert!(
+                    matches!(&resolved, Source::File(path) if path.starts_with(&root)),
+                    "{rel} -> {resolved:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_result_only_lands_in_the_slot_still_waiting_for_it() {
+        // A file is read, forgotten because it changed, and read again
+        // before the first, slow read finishes.
+        let files: Mutex<HashMap<PathBuf, Read>> = Mutex::default();
+        let path = Path::new("a.png");
+        let (first, second) = (next_job(), next_job());
+        files.lock().insert(path.to_owned(), Read::Reading(first));
+        files.lock().remove(path);
+        files.lock().insert(path.to_owned(), Read::Reading(second));
+        // The stale bytes, or a stale failure, are dropped.
+        assert!(!publish(
+            &files,
+            path,
+            first,
+            Read::Ready(b"old".as_slice().into())
+        ));
+        assert!(!publish(&files, path, first, Read::Failed));
+        assert!(matches!(files.lock().get(path), Some(Read::Reading(job)) if *job == second));
+        // The current read lands, once.
+        assert!(publish(
+            &files,
+            path,
+            second,
+            Read::Ready(b"new".as_slice().into())
+        ));
+        assert!(matches!(files.lock().get(path), Some(Read::Ready(bytes)) if &bytes[..] == b"new"));
+        assert!(!publish(&files, path, second, Read::Failed));
+        // Nothing lands in a slot that was forgotten for good.
+        files.lock().remove(path);
+        assert!(!publish(&files, path, second, Read::Failed));
+        assert!(files.lock().get(path).is_none());
+
+        // The same for decoded pictures.
+        let rasters: Mutex<HashMap<String, Raster>> = Mutex::default();
+        let key = "file:///a.png";
+        let (first, second) = (next_job(), next_job());
+        rasters
+            .lock()
+            .insert(key.to_owned(), Raster::Decoding(first));
+        rasters.lock().remove(key);
+        rasters
+            .lock()
+            .insert(key.to_owned(), Raster::Decoding(second));
+        let old = Arc::new(ColorImage::filled([1, 1], egui::Color32::RED));
+        let new = Arc::new(ColorImage::filled([2, 2], egui::Color32::BLUE));
+        assert!(!publish(&rasters, key, first, Raster::Ready(old)));
+        assert!(!publish(&rasters, key, first, Raster::Failed));
+        assert!(publish(&rasters, key, second, Raster::Ready(new)));
+        assert!(
+            matches!(rasters.lock().get(key), Some(Raster::Ready(image)) if image.size == [2, 2])
+        );
+    }
+
+    #[test]
     fn feathers_loader_is_installed_in_front_of_eguis() {
         let (ctx, loader) = headless();
         assert!(ctx.is_loader_installed(egui_extras::loaders::file_loader::FileLoader::ID));
@@ -1176,11 +1340,10 @@ mod tests {
     /// Whether an image whose address ends with `wanted` has been shown and
     /// is no longer loading.
     fn settled(loader: &Loader, wanted: &str) -> bool {
-        let raster = loader
-            .rasters
-            .lock()
-            .iter()
-            .any(|(uri, raster)| uri.ends_with(wanted) && !matches!(raster, Raster::Decoding));
+        let raster =
+            loader.rasters.lock().iter().any(|(uri, raster)| {
+                uri.ends_with(wanted) && !matches!(raster, Raster::Decoding(_))
+            });
         raster
             || loader
                 .vectors
