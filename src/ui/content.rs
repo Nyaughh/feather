@@ -32,7 +32,8 @@ pub fn show(
     cmds: &mut Vec<Cmd>,
 ) {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let idle = repo.busy.is_none();
+    let idle = repo.git().is_none_or(|git| git.busy.is_none());
+    let active = repo.repos.get(repo.active);
     match &mut repo.view {
         View::Empty => {
             empty_state(
@@ -63,7 +64,7 @@ pub fn show(
             diff_body(ui, view);
         }
         View::Commit(view) => {
-            let info = match repo.commit_info.get(&view.commit.hash) {
+            let info = match active.and_then(|git| git.commit_info.get(&view.commit.hash)) {
                 Some(Some(Ok(info))) => Some(info),
                 _ => None,
             };
@@ -461,7 +462,10 @@ fn diff_header(ui: &mut Ui, view: &DiffView, idle: bool, cmds: &mut Vec<Cmd>) {
         if change.kind != ChangeKind::Deleted
             && button(ui, ButtonKind::Secondary, "Open file", None, true).clicked()
         {
-            cmds.push(Cmd::OpenFile(change.path.clone()));
+            cmds.push(Cmd::OpenFile(crate::repos::join(
+                &view.prefix,
+                &change.path,
+            )));
         }
         if let Some((add, del)) = stats {
             ui.add_space(4.0);
@@ -494,7 +498,9 @@ fn diff_header(ui: &mut Ui, view: &DiffView, idle: bool, cmds: &mut Vec<Cmd>) {
     );
     let pill_w = pill_text.size().x + 16.0;
     let max_path = controls_left - 16.0 - x - pill_w - 10.0;
-    let galley = breadcrumb(ui, &change.path, max_path);
+    // From the open folder, so a change in a repository in a subfolder says where.
+    let path = crate::repos::join(&view.prefix, &change.path);
+    let galley = breadcrumb(ui, &path, max_path);
     x += paint_galley(ui, x, mid, galley) + 10.0;
     if x + pill_w < controls_left {
         let pill = Rect::from_min_size(pos2(x, mid - 10.0), vec2(pill_w, 20.0));

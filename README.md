@@ -11,11 +11,18 @@ A fast, minimal desktop app for browsing a repository and handling everyday git.
 - **Git**: staged and unstaged changes, per-file diffs, stage / unstage / discard,
   commit, amend and undo the last commit, stash, and pull / push / fetch. Recent
   history with a branch graph; click a commit to see what it changed.
+- **Several repositories in one folder**: Feather finds git repositories in the
+  open folder's subfolders (two levels down by default, skipping `node_modules`
+  and `target`), even when the folder itself isn't one. The Git tab has a
+  searchable list of them with each one's branch and change count, and follows
+  the repository of the file in the editor. The file tree marks each file from
+  the repository it belongs to. Turn it off or change the depth in
+  **Settings > Git**.
 - **Branches and worktrees**: side by side at the bottom-left; click either to
   switch, or type a new name in the branch picker to create one. Branches that
   only exist on the remote are listed too, and Feather fetches every few minutes.
-- **Search**: text across the repository, find in the open file, and quick open
-  by file name.
+- **Search**: text across the folder (every repository in it), find in the open
+  file, and quick open by file name.
 - **Terminal**: tabbed terminals in the repository folder, inside the window.
   Split a tab to run shells side by side, and dock the panel at the bottom or
   on the right from its `...` menu.
@@ -211,9 +218,12 @@ which case it starts on the home screen.
 Feather shells out to `git` rather than linking a git library, so commits use your
 hooks, signing and credential helpers exactly as they do in a terminal.
 
-A background thread re-checks git status and the open file or diff every two
-seconds while the window is focused (and immediately when it regains focus). The
-window is only redrawn when one of them actually changed.
+A background thread per repository re-checks git status and the open diff every
+two seconds while the window is focused (and immediately when it regains focus);
+repositories other than the one the Git tab shows check every six seconds and
+leave their branches and history alone until they are picked. Another thread
+watches the open file and looks for repositories added to or removed from the
+folder. The window is only redrawn when something actually changed.
 
 ## Releasing
 

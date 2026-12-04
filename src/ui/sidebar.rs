@@ -13,7 +13,7 @@ use super::widgets::{
     menu_separator, paint_galley, paint_icon, paint_row_bg, plain_item, popup_frame, submenu,
     submenu_row,
 };
-use crate::app::{Cmd, Repo, Tab, View};
+use crate::app::{Cmd, GitRepo, Repo, Tab, View};
 use crate::git::{Branch, Change, ChangeKind, Commit, Stash, Worktree};
 use crate::settings::Settings;
 use crate::theme::{self, ROW_HEIGHT, icon};
@@ -34,12 +34,12 @@ pub fn show(ui: &mut Ui, repo: &mut Repo, settings: &Settings, cmds: &mut Vec<Cm
             tabs(ui, repo);
         });
 
-    if repo.is_git {
+    if let Some(git) = repo.git_mut() {
         Panel::bottom("sidebar_footer")
             .exact_size(FOOTER_ROW + PAD * 2.0)
             .frame(Frame::new())
             .show_separator_line(false)
-            .show(ui, |ui| footer(ui, repo, cmds));
+            .show(ui, |ui| footer(ui, git, cmds));
     }
 
     match repo.tab {
@@ -54,18 +54,40 @@ pub fn show(ui: &mut Ui, repo: &mut Repo, settings: &Settings, cmds: &mut Vec<Cm
                 .show(ui, |ui| super::search::show(ui, repo, cmds));
         }
         Tab::Git => {
+            if repo.shows_repo_picker() {
+                Panel::top("repo_picker")
+                    .exact_size(FOOTER_ROW + 6.0)
+                    .frame(Frame::new())
+                    .show_separator_line(false)
+                    .show(ui, |ui| repo_picker(ui, repo, cmds));
+            }
+            let Repo {
+                repos,
+                active,
+                view,
+                ..
+            } = repo;
+            let Some(git) = repos.get_mut(*active) else {
+                CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
+                    empty_state(
+                        ui,
+                        icon::GIT_BRANCH,
+                        "No repository",
+                        Some("This folder has no git repository in it."),
+                    );
+                });
+                return;
+            };
             // Bottom panels stack upwards: commits at the bottom, the commit
             // box above them, the changes in what is left.
-            if repo.is_git {
-                history(ui, repo, settings, cmds);
-            }
+            history(ui, git, view, settings, cmds);
             Panel::bottom("commit_box")
                 .frame(Frame::new().inner_margin(Margin::same(PAD as i8)))
                 .show_separator_line(false)
-                .show(ui, |ui| commit_box(ui, repo, cmds));
+                .show(ui, |ui| commit_box(ui, git, cmds));
             CentralPanel::default()
                 .frame(Frame::new())
-                .show(ui, |ui| changes(ui, repo, cmds));
+                .show(ui, |ui| changes(ui, git, view, cmds));
         }
     }
 }
@@ -169,7 +191,7 @@ fn tabs(ui: &mut Ui, repo: &mut Repo) {
     ui.painter()
         .rect_filled(track, CornerRadius::same(7), theme::overlay(8));
 
-    let count = repo.status.change_count();
+    let count = repo.change_count();
     let all = [
         (Tab::Files, "Files"),
         (Tab::Search, "Search"),
@@ -181,7 +203,7 @@ fn tabs(ui: &mut Ui, repo: &mut Repo) {
             pos2(track.left() + 2.0 + half * i as f32, track.top() + 2.0),
             vec2(half, track.height() - 4.0),
         );
-        let enabled = tab != Tab::Git || repo.is_git;
+        let enabled = tab != Tab::Git || repo.has_git();
         let response = ui.interact(
             seg,
             ui.scope_id().with(("tab", i)),
@@ -231,6 +253,96 @@ fn tabs(ui: &mut Ui, repo: &mut Repo) {
         if !enabled {
             response.on_hover_text("Not a git repository");
         }
+    }
+}
+
+// ── Repositories ───────────────────────────────────────────────────────────
+
+/// "main", or "main · 3" when it has changes: a repository's branch and how
+/// many changes it has.
+fn repo_detail(git: &GitRepo) -> String {
+    let branch = if git.status_loaded {
+        git.status.branch_label()
+    } else {
+        String::new()
+    };
+    match git.status.change_count() {
+        0 => branch,
+        n if branch.is_empty() => n.to_string(),
+        n => format!("{branch} · {n}"),
+    }
+}
+
+/// Which repository the Git tab shows, at its top, when the folder has more
+/// than one: picked from a list that can be searched, like the branches.
+fn repo_picker(ui: &mut Ui, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
+    let outer = ui.available_rect_before_wrap();
+    let rect = Rect::from_min_size(
+        pos2(outer.left() + PAD, outer.top()),
+        vec2(outer.width() - PAD * 2.0, FOOTER_ROW),
+    );
+    let Repo {
+        repos,
+        active,
+        repo_filter,
+        ..
+    } = repo;
+    let Some(shown) = repos.get(*active) else {
+        return;
+    };
+    let response = footer_row(
+        ui,
+        rect,
+        "repository",
+        icon::FOLDER,
+        shown.label(),
+        &repo_detail(shown),
+    )
+    .on_hover_text(format!(
+        "Showing {} of {} repositories in this folder",
+        shown.label(),
+        repos.len()
+    ));
+    if response.clicked() {
+        ui.memory_mut(|m| m.stop_text_input());
+    }
+    let chosen = picker_popup(
+        &response,
+        RectAlign::BOTTOM_START,
+        repo_filter,
+        "Switch repository…",
+        |ui, filter| {
+            let matches_filter = picker_filter(filter);
+            let found: Vec<(usize, &GitRepo, String)> = repos
+                .iter()
+                .enumerate()
+                .map(|(i, git)| (i, git, repo_detail(git)))
+                .filter(|(_, git, detail)| matches_filter(git.label(), Some(detail)))
+                .collect();
+            if found.is_empty() {
+                section_label(ui, "No repositories");
+                return None;
+            }
+            let enter = !filter.is_empty() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            picker_list()
+                .show(ui, |ui| {
+                    let mut chosen = None;
+                    for (n, (i, git, detail)) in found.iter().enumerate() {
+                        let current = *i == *active;
+                        let clicked =
+                            menu_item_with_detail(ui, icon::FOLDER, git.label(), detail, current)
+                                .clicked();
+                        if (clicked || (enter && n == 0)) && chosen.is_none() {
+                            chosen = Some(git.root.clone());
+                        }
+                    }
+                    chosen
+                })
+                .inner
+        },
+    );
+    if let Some(root) = chosen {
+        cmds.push(Cmd::SelectRepo(root));
     }
 }
 
@@ -368,7 +480,7 @@ enum GitRow {
     Change { staged: bool, index: usize },
 }
 
-fn changes(ui: &mut Ui, repo: &Repo, cmds: &mut Vec<Cmd>) {
+fn changes(ui: &mut Ui, repo: &GitRepo, view: &View, cmds: &mut Vec<Cmd>) {
     if !repo.status_loaded {
         return;
     }
@@ -390,8 +502,10 @@ fn changes(ui: &mut Ui, repo: &Repo, cmds: &mut Vec<Cmd>) {
             rows.extend((0..list.len()).map(|index| GitRow::Change { staged, index }));
         }
     }
-    let selected = match &repo.view {
-        View::Diff(view) => Some((view.change.path.as_str(), view.staged)),
+    let selected = match view {
+        View::Diff(view) if view.repo == repo.root => {
+            Some((view.change.path.as_str(), view.staged))
+        }
         _ => None,
     };
     let idle = repo.busy.is_none();
@@ -565,7 +679,7 @@ fn paths_of(change: &Change) -> Vec<String> {
     paths
 }
 
-fn commit_box(ui: &mut Ui, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
+fn commit_box(ui: &mut Ui, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
     ui.spacing_mut().item_spacing.y = 6.0;
     let width = ui.available_width();
 
@@ -721,7 +835,7 @@ fn stash_row(ui: &mut Ui, stash: &Stash, now: i64) -> Response {
 
 /// The "..." beside Commit: pull, push and fetch, then commit, changes and
 /// stash options in submenus.
-fn more_actions(ui: &mut Ui, repo: &Repo, size: f32, cmds: &mut Vec<Cmd>) {
+fn more_actions(ui: &mut Ui, repo: &GitRepo, size: f32, cmds: &mut Vec<Cmd>) {
     let (rect, response) = ui.allocate_exact_size(vec2(size, 30.0), Sense::click());
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -960,7 +1074,7 @@ const LANE: f32 = 12.0;
 
 /// The recent commits with the lines of the branch graph, under Pull, Push
 /// and Fetch. Folded down to its heading until opened.
-fn history(ui: &mut Ui, repo: &Repo, settings: &Settings, cmds: &mut Vec<Cmd>) {
+fn history(ui: &mut Ui, repo: &GitRepo, view: &View, settings: &Settings, cmds: &mut Vec<Cmd>) {
     let open = settings.history_open;
     if !open {
         Panel::bottom("history_closed")
@@ -981,11 +1095,11 @@ fn history(ui: &mut Ui, repo: &Repo, settings: &Settings, cmds: &mut Vec<Cmd>) {
         .show_separator_line(false)
         .show(ui, |ui| {
             history_header(ui, repo, open, cmds);
-            history_list(ui, repo, cmds);
+            history_list(ui, repo, view, cmds);
         });
 }
 
-fn history_header(ui: &mut Ui, repo: &Repo, open: bool, cmds: &mut Vec<Cmd>) {
+fn history_header(ui: &mut Ui, repo: &GitRepo, open: bool, cmds: &mut Vec<Cmd>) {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), HISTORY_HEADER), Sense::click());
     let response = response
@@ -1125,7 +1239,7 @@ fn ref_pill(
     width
 }
 
-fn history_list(ui: &mut Ui, repo: &Repo, cmds: &mut Vec<Cmd>) {
+fn history_list(ui: &mut Ui, repo: &GitRepo, view: &View, cmds: &mut Vec<Cmd>) {
     if repo.commits.is_empty() {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -1138,8 +1252,8 @@ fn history_list(ui: &mut Ui, repo: &Repo, cmds: &mut Vec<Cmd>) {
         });
         return;
     }
-    let selected = match &repo.view {
-        View::Commit(view) => Some(view.commit.hash.as_str()),
+    let selected = match view {
+        View::Commit(view) if view.repo == repo.root => Some(view.commit.hash.as_str()),
         _ => None,
     };
     let head = repo.status.head.as_deref();
@@ -1263,7 +1377,7 @@ struct CardState {
 /// buttons can be used.
 fn hover_card(
     ui: &Ui,
-    repo: &Repo,
+    repo: &GitRepo,
     hovered_row: Option<(usize, Rect)>,
     panel_right: f32,
     now: i64,
@@ -1333,7 +1447,7 @@ fn hover_card(
 
 /// The card shown when hovering a commit: who, when, the whole message,
 /// what it changed, its branches, and its hash.
-fn commit_card(ui: &mut Ui, repo: &Repo, commit: &Commit, refs: &[(RefKind, &str)], now: i64) {
+fn commit_card(ui: &mut Ui, repo: &GitRepo, commit: &Commit, refs: &[(RefKind, &str)], now: i64) {
     ui.set_width(460.0);
     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
     let info = match repo.commit_info.get(&commit.hash) {
@@ -1560,7 +1674,7 @@ fn paint_graph(
 
 // ── Footer: worktree + branch ──────────────────────────────────────────────
 
-fn footer(ui: &mut Ui, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
+fn footer(ui: &mut Ui, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
     let outer = ui.available_rect_before_wrap();
     ui.painter().hline(
         outer.x_range(),
@@ -1628,7 +1742,7 @@ fn footer_row(ui: &Ui, rect: Rect, id: &str, glyph: &str, label: &str, detail: &
     response
 }
 
-fn worktree_picker(ui: &mut Ui, rect: Rect, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
+fn worktree_picker(ui: &mut Ui, rect: Rect, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
     let detail = match repo.worktrees.len() {
         0 | 1 => String::new(),
         n => n.to_string(),
@@ -1649,6 +1763,7 @@ fn worktree_picker(ui: &mut Ui, rect: Rect, repo: &mut Repo, cmds: &mut Vec<Cmd>
     }
     let chosen = picker_popup(
         &response,
+        RectAlign::TOP_START,
         &mut repo.worktree_filter,
         "Switch worktree…",
         |ui, filter| {
@@ -1710,7 +1825,7 @@ fn matching_worktrees<'a>(
     })
 }
 
-fn branch_picker(ui: &mut Ui, rect: Rect, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
+fn branch_picker(ui: &mut Ui, rect: Rect, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
     let mut detail = String::new();
     if repo.status.ahead > 0 {
         detail.push_str(&format!("↑{}", repo.status.ahead));
@@ -1732,6 +1847,7 @@ fn branch_picker(ui: &mut Ui, rect: Rect, repo: &mut Repo, cmds: &mut Vec<Cmd>) 
 
     let chosen = picker_popup(
         &response,
+        RectAlign::TOP_START,
         &mut repo.branch_filter,
         "Switch or create branch…",
         |ui, filter| {
@@ -1806,8 +1922,11 @@ fn picker_list() -> ScrollArea {
         .auto_shrink([false, true])
 }
 
+/// A searchable list opening from `response`: above it (`TOP_START`) for
+/// the pickers at the bottom, below it (`BOTTOM_START`) at the top.
 fn picker_popup<T>(
     response: &Response,
+    align: RectAlign,
     filter: &mut String,
     hint: &str,
     show_results: impl FnOnce(&mut Ui, &str) -> Option<T>,
@@ -1817,9 +1936,9 @@ fn picker_popup<T>(
     }
     Popup::menu(response)
         .frame(popup_frame())
-        .align(RectAlign::TOP_START)
-        // Stay put above the row even as the list changes size.
-        .align_alternatives(&[RectAlign::TOP_START])
+        .align(align)
+        // Stay put by the row even as the list changes size.
+        .align_alternatives(&[align])
         .gap(4.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
@@ -1870,6 +1989,102 @@ fn picker_popup<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws the sidebar's Git tab for a folder holding three repositories,
+    /// opens the repository list with a click and picks one by typing, all
+    /// inside an offscreen egui context (no window, no system input).
+    #[test]
+    fn the_git_tab_lists_the_repositories_in_a_folder() {
+        use crate::repos::tests::TempDir;
+        use egui::{Event, Key, Modifiers, PointerButton};
+
+        let dir = TempDir::new("multi-sidebar");
+        dir.repo("app");
+        dir.repo("libs/core");
+        dir.repo("tools/cli");
+        dir.write(
+            "app/new.txt",
+            "x
+",
+        );
+        dir.write(
+            "libs/core/README.md",
+            "# edited
+",
+        );
+        dir.write(
+            "libs/core/src/lib.rs",
+            "pub fn a() {}
+",
+        );
+
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let settings = Settings::default();
+        let library = crate::theme_files::Library::bundled_only();
+        let mut repo = Repo::open_settled(&dir.0, settings.scan(), &ctx, |r| {
+            r.loaded() && r.repos.len() == 3
+        });
+        repo.tab = Tab::Git;
+        let mut renderer = crate::offscreen::Renderer::default();
+        let (w, h) = (300usize, 560usize);
+        let mut cmds = Vec::new();
+        let mut draw = |events: Vec<Event>, repo: &mut Repo, cmds: &mut Vec<Cmd>| {
+            renderer.frame_with(&ctx, w, h, egui::Color32::BLACK, events, |ui| {
+                theme::apply(ui.ctx(), &settings, &library);
+                Panel::left("sidebar")
+                    .exact_size(w as f32)
+                    .frame(Frame::new().fill(theme::shell_fill()))
+                    .show_separator_line(false)
+                    .show(ui, |ui| show(ui, repo, &settings, cmds));
+            })
+        };
+        // Twice: the first frame only lays text out.
+        draw(Vec::new(), &mut repo, &mut cmds);
+        let frame = draw(Vec::new(), &mut repo, &mut cmds);
+        frame.snapshot("multi-repo-git-tab");
+
+        // The picker row sits under the tabs, showing the first repository.
+        let row = pos2(
+            w as f32 / 2.0,
+            SWITCHER_HEIGHT + TABS_HEIGHT + FOOTER_ROW / 2.0,
+        );
+        let click = |pressed| Event::PointerButton {
+            pos: row,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![Event::PointerMoved(row)], &mut repo, &mut cmds);
+        draw(vec![click(true)], &mut repo, &mut cmds);
+        draw(vec![click(false)], &mut repo, &mut cmds);
+        // The search field takes the keyboard on the frame after it opens.
+        draw(Vec::new(), &mut repo, &mut cmds);
+        let frame = draw(Vec::new(), &mut repo, &mut cmds);
+        frame.snapshot("multi-repo-list");
+        draw(vec![Event::Text("core".to_owned())], &mut repo, &mut cmds);
+        let frame = draw(Vec::new(), &mut repo, &mut cmds);
+        frame.snapshot("multi-repo-list-filtered");
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![enter], &mut repo, &mut cmds);
+        let picked: Vec<_> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                Cmd::SelectRepo(root) => Some(root.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(picked, [repo.repos[1].root.clone()]);
+        assert_eq!(repo.repos[1].label(), "libs/core");
+        assert_eq!(repo_detail(&repo.repos[1]), "main · 2");
+        assert_eq!(repo_detail(&repo.repos[2]), "main");
+    }
 
     fn worktree(path: &str, branch: Option<&str>) -> Worktree {
         Worktree {

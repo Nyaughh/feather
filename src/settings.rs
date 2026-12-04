@@ -102,6 +102,8 @@ pub const TAB_SIZES: [u8; 3] = [2, 4, 8];
 pub const VOLUME_STEP: f32 = 0.1;
 /// How many recently opened folders are remembered.
 pub const MAX_RECENT: usize = 8;
+/// How many levels of subfolders can be looked in for repositories.
+pub const REPO_DEPTHS: [u8; 4] = [1, 2, 3, 4];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -149,6 +151,11 @@ pub struct Settings {
 
     /// Show who last changed the line the cursor is on.
     pub blame: bool,
+    /// Find git repositories in the open folder's subfolders, as well as
+    /// the folder's own.
+    pub nested_repos: bool,
+    /// How many levels of subfolders to look in for them.
+    pub repo_depth: u8,
     /// The commit list in the Git tab is expanded.
     pub history_open: bool,
 
@@ -184,6 +191,8 @@ impl Default for Settings {
             terminal_dock: TerminalDock::Bottom,
             auto_fetch: true,
             blame: true,
+            nested_repos: true,
+            repo_depth: 2,
             history_open: false,
             auto_update: true,
             revision: 0,
@@ -218,6 +227,17 @@ impl Settings {
         } else {
             0.5
         };
+        if !REPO_DEPTHS.contains(&self.repo_depth) {
+            self.repo_depth = 2;
+        }
+    }
+
+    /// Where to look for repositories in an open folder.
+    pub fn scan(&self) -> crate::repos::Scan {
+        crate::repos::Scan {
+            nested: self.nested_repos,
+            depth: self.repo_depth,
+        }
     }
 }
 
@@ -250,6 +270,9 @@ mod tests {
         // Nobody gets sound they didn't ask for.
         assert!(!settings.theme_sounds);
         assert_eq!(settings.sound_play, SoundPlay::Theme);
+        // Repositories in subfolders are found, two levels down.
+        assert!(settings.nested_repos);
+        assert_eq!(settings.repo_depth, 2);
         // And a theme from a file is remembered like any other.
         let mut settings = settings;
         settings.theme_name = "file:night-harbour".to_owned();

@@ -931,7 +931,7 @@ pub struct SearchResults {
 }
 
 /// Stop collecting after this many matches; nobody reads further than that.
-const MAX_MATCHES: usize = 2000;
+pub const MAX_MATCHES: usize = 2000;
 const MAX_MATCH_LINE: usize = 400;
 
 /// Searches file contents with `git grep`, which honours `.gitignore`, skips

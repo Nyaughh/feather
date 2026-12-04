@@ -8,7 +8,8 @@ use eframe::egui::{
 use super::widgets::{ButtonKind, button, icon_button, popup_frame, segmented};
 use crate::app::Cmd;
 use crate::settings::{
-    Accent, FONT_SIZES, Settings, SoundPlay, TAB_SIZES, ThemeChoice, VOLUME_STEP, ZOOM_LEVELS,
+    Accent, FONT_SIZES, REPO_DEPTHS, Settings, SoundPlay, TAB_SIZES, ThemeChoice, VOLUME_STEP,
+    ZOOM_LEVELS,
 };
 use crate::theme::{self, icon};
 use crate::theme_files::{Background, Library, Severity};
@@ -241,6 +242,29 @@ fn body(
         "Beside the line the cursor is on: who last changed it, when, and why.",
         |ui| toggle(ui, "blame", &mut settings.blame),
     );
+    row(
+        ui,
+        "Repositories in subfolders",
+        "Find git repositories inside the open folder too, and show each in the Git tab.",
+        |ui| toggle(ui, "nested_repos", &mut settings.nested_repos),
+    );
+    if settings.nested_repos {
+        row(
+            ui,
+            "Folders deep",
+            "How many levels of subfolders to look in for them.",
+            |ui| {
+                let selected = REPO_DEPTHS
+                    .iter()
+                    .position(|d| *d == settings.repo_depth)
+                    .unwrap_or(1);
+                let labels = ["1", "2", "3", "4"];
+                if let Some(i) = segmented(ui, Id::unique("repo_depth"), &labels, selected) {
+                    settings.repo_depth = REPO_DEPTHS[i];
+                }
+            },
+        );
+    }
 
     command_line(ui, cmds);
 
@@ -955,6 +979,67 @@ mod tests {
             let middle = shot.average(Rect::from_min_max(pos2(200.0, 200.0), pos2(560.0, 800.0)));
             assert_ne!(middle, Color32::BLACK);
         }
+    }
+
+    /// Settings > Git as the real app draws it, with repositories in
+    /// subfolders on (and its depth row) and off. Ignored like the one
+    /// above, and for the same reason: `FEATHER_DATA_DIR=...
+    /// FEATHER_SNAPSHOT_DIR=... cargo test settings_git_rows -- --ignored`.
+    #[test]
+    #[ignore]
+    fn settings_git_rows_render() {
+        use eframe::App as _;
+        use eframe::egui::{Color32, Event, MouseWheelUnit, pos2, vec2};
+        assert!(
+            std::env::var_os(crate::paths::DATA_DIR_VAR).is_some(),
+            "set FEATHER_DATA_DIR to a scratch folder"
+        );
+        let ctx = eframe::egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = crate::app::App::new(
+            &cc,
+            crate::app::Startup {
+                target: None,
+                new_window: true,
+                error: None,
+                owns_window_state: false,
+            },
+        );
+        app.settings.auto_update = false;
+        app.settings_open = true;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut renderer = crate::offscreen::Renderer::default();
+        let (w, h) = (760usize, 1000usize);
+        for (on, name) in [(true, "on"), (false, "off")] {
+            app.settings.nested_repos = on;
+            let mut shot = None;
+            for i in 0..12 {
+                // Scroll the dialog down to the Git section, inside this
+                // context only.
+                let events = if (2..8).contains(&i) {
+                    vec![
+                        Event::PointerMoved(pos2(380.0, 500.0)),
+                        Event::MouseWheel {
+                            unit: MouseWheelUnit::Point,
+                            delta: vec2(0.0, -400.0),
+                            phase: eframe::egui::TouchPhase::Move,
+                            source: eframe::egui::MouseWheelSource::Wheel,
+                            modifiers: eframe::egui::Modifiers::NONE,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                };
+                shot = Some(
+                    renderer.frame_with(&ctx, w, h, Color32::BLACK, events, |ui| {
+                        app.ui(ui, &mut frame);
+                    }),
+                );
+            }
+            shot.unwrap()
+                .snapshot(&format!("multi-repo-settings-git-{name}"));
+        }
+        assert!(!app.settings.nested_repos);
     }
 
     #[test]

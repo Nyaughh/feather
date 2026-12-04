@@ -74,12 +74,27 @@ impl Renderer {
         clear: Color32,
         run: impl FnMut(&mut egui::Ui),
     ) -> Frame {
+        self.frame_with(ctx, width, height, clear, Vec::new(), run)
+    }
+
+    /// The same, with input for the frame: pointer moves and clicks inside
+    /// this context only. Nothing reaches the system or any real window.
+    pub fn frame_with(
+        &mut self,
+        ctx: &egui::Context,
+        width: usize,
+        height: usize,
+        clear: Color32,
+        events: Vec<egui::Event>,
+        run: impl FnMut(&mut egui::Ui),
+    ) -> Frame {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
                 egui::vec2(width as f32, height as f32),
             )),
             focused: false,
+            events,
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, run);

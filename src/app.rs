@@ -15,12 +15,13 @@ use crate::git::{
     self, BlameLine, Branch, Change, ChangeKind, Commit, CommitInfo, SearchOptions, SearchResults,
     Stash, Status, Worktree,
 };
+use crate::repos::{self, Found, Scan};
 use crate::settings::{Settings, TerminalDock};
 use crate::store::{RecentOp, Store};
 use crate::terminal::Terminals;
 use crate::tree::Tree;
 use crate::update::{self, Updater};
-use crate::worker::{Action, CommitDetail, Event, Watch, Worker};
+use crate::worker::{Action, CommitDetail, Event, Scope, Watch, Worker};
 use crate::{theme, ui};
 
 const TOAST_SECONDS: f64 = 7.0;
@@ -84,6 +85,8 @@ pub enum Cmd {
     AskDropStash(Stash),
     /// Show a commit from the history.
     OpenCommit(String),
+    /// Show this repository in the Git tab (by its root).
+    SelectRepo(PathBuf),
     ToggleHistory,
     /// Load what the hover card for a commit shows.
     LoadCommitInfo(String),
@@ -303,6 +306,9 @@ impl FileView {
 }
 
 pub struct DiffView {
+    /// The repository the change is in, and where that is in the folder.
+    pub repo: PathBuf,
+    pub prefix: String,
     pub change: Change,
     pub staged: bool,
     token: u64,
@@ -311,6 +317,8 @@ pub struct DiffView {
 
 /// One commit from the history, and what it changed.
 pub struct CommitView {
+    /// The repository the commit is in.
+    pub repo: PathBuf,
     pub commit: Commit,
     token: u64,
     pub detail: Option<Result<CommitDetail, String>>,
@@ -334,24 +342,32 @@ pub struct Decorations {
 }
 
 impl Decorations {
-    fn build(status: &Status) -> Self {
+    /// From the status of every repository in the folder, each with where
+    /// it is (`""` for the folder itself). Repositories come outermost
+    /// first, so a file is marked by the deepest one, which is the one
+    /// tracking it.
+    fn build<'a>(repos: impl IntoIterator<Item = (&'a str, &'a Status)>) -> Self {
         let mut d = Self::default();
-        for change in status.staged.iter().chain(&status.unstaged) {
-            // Unstaged comes last, so the worktree state wins when both exist.
-            d.files.insert(change.path.clone(), change.kind);
-            let mut path = change.path.as_str();
-            while let Some((parent, _)) = path.rsplit_once('/') {
-                if !d.dirty_dirs.insert(parent.to_owned()) {
-                    break;
+        for (prefix, status) in repos {
+            for change in status.staged.iter().chain(&status.unstaged) {
+                // Unstaged comes last, so the worktree state wins when both exist.
+                let rel = repos::join(prefix, &change.path);
+                let mut path = rel.as_str();
+                while let Some((parent, _)) = path.rsplit_once('/') {
+                    if !d.dirty_dirs.insert(parent.to_owned()) {
+                        break;
+                    }
+                    path = parent;
                 }
-                path = parent;
+                d.files.insert(rel, change.kind);
             }
+            d.ignored.extend(
+                status
+                    .ignored
+                    .iter()
+                    .map(|p| repos::join(prefix, p.trim_end_matches('/'))),
+            );
         }
-        d.ignored = status
-            .ignored
-            .iter()
-            .map(|p| p.trim_end_matches('/').to_owned())
-            .collect();
         d
     }
 
@@ -380,16 +396,18 @@ impl Decorations {
     }
 }
 
-pub struct Repo {
+/// One git repository in the open folder: the folder itself, or one in a
+/// subfolder. Everything the Git tab shows for it.
+pub struct GitRepo {
     pub root: PathBuf,
+    /// Where it is in the folder, with `/` separators; empty for the folder
+    /// itself.
+    pub prefix: String,
     pub name: String,
-    pub is_git: bool,
     worker: Worker,
-    pub tree: Tree,
     pub status: Status,
     /// False until the first status result arrives.
     pub status_loaded: bool,
-    pub decorations: Decorations,
     pub branches: Vec<Branch>,
     pub worktrees: Vec<Worktree>,
     pub stashes: Vec<Stash>,
@@ -404,8 +422,6 @@ pub struct Repo {
     undone_message: Option<String>,
     /// The stash waiting on "delete it?".
     pub confirm_drop_stash: Option<Stash>,
-    pub tab: Tab,
-    pub view: View,
     pub commit_message: String,
     /// Label of the git action currently running, if any.
     pub busy: Option<&'static str>,
@@ -413,6 +429,114 @@ pub struct Repo {
     pub confirm_discard_all: bool,
     pub worktree_filter: String,
     pub branch_filter: String,
+}
+
+impl GitRepo {
+    /// `github` is its `owner/name` when that is already known; otherwise
+    /// its worker finds out. One that is not `selected` (shown in the Git
+    /// tab) reads only its status until it is.
+    fn new(
+        root: PathBuf,
+        prefix: String,
+        github: Option<Option<String>>,
+        selected: bool,
+        ctx: &egui::Context,
+    ) -> Self {
+        let name = match prefix.rsplit('/').next().filter(|n| !n.is_empty()) {
+            Some(name) => name.to_owned(),
+            None => folder_name(&root),
+        };
+        let worker = Worker::repository(&root, github.is_none(), selected, ctx);
+        worker.refresh();
+        Self {
+            worker,
+            root,
+            prefix,
+            name,
+            status: Status::default(),
+            status_loaded: false,
+            branches: Vec::new(),
+            worktrees: Vec::new(),
+            stashes: Vec::new(),
+            commits: Vec::new(),
+            graph: Vec::new(),
+            commit_info: HashMap::new(),
+            github: github.flatten(),
+            undone_message: None,
+            confirm_drop_stash: None,
+            commit_message: String::new(),
+            busy: None,
+            confirm_discard: None,
+            confirm_discard_all: false,
+            worktree_filter: String::new(),
+            branch_filter: String::new(),
+        }
+    }
+
+    /// How lists of repositories name it: its path in the folder, or the
+    /// folder's name for the folder itself.
+    pub fn label(&self) -> &str {
+        if self.prefix.is_empty() {
+            &self.name
+        } else {
+            &self.prefix
+        }
+    }
+
+    fn run(&mut self, action: Action) {
+        if self.busy.is_none() {
+            if matches!(action, Action::UndoCommit) {
+                self.undone_message = git::last_commit_message(&self.root);
+            }
+            self.busy = Some(action.label());
+            self.worker.act(action);
+        }
+    }
+
+    /// Whether the last commit can still be rewritten: there is one, and it
+    /// has not been pushed.
+    pub fn can_rewrite_last_commit(&self) -> bool {
+        self.busy.is_none()
+            && self.status.head.is_some()
+            && (self.status.upstream.is_none() || self.status.ahead > 0)
+    }
+
+    pub fn can_commit(&self) -> bool {
+        self.busy.is_none()
+            && !self.status.staged.is_empty()
+            && !self.commit_message.trim().is_empty()
+    }
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// The open folder: its files, what the editor shows, and the git
+/// repositories in it.
+pub struct Repo {
+    pub root: PathBuf,
+    pub name: String,
+    /// Loads and watches files, searches, and looks for repositories.
+    worker: Worker,
+    /// The repositories in the folder: the folder's own first, if it is
+    /// one, then those in subfolders by path.
+    pub repos: Vec<GitRepo>,
+    /// Which of `repos` the Git tab shows. Follows the file in the editor,
+    /// and can be picked.
+    pub active: usize,
+    /// The folder was a repository when opened (as git sees it, even
+    /// without a `.git` of its own), so it stays one.
+    root_is_repo: bool,
+    /// The first look for repositories in subfolders has been made.
+    pub scanned: bool,
+    pub repo_filter: String,
+    pub tree: Tree,
+    pub decorations: Decorations,
+    pub tab: Tab,
+    pub view: View,
     pub search: SearchState,
     /// Every file in the repository, once quick open has asked for them.
     pub files: Option<Vec<String>>,
@@ -421,48 +545,44 @@ pub struct Repo {
 }
 
 impl Repo {
-    fn open(path: &Path, ctx: &egui::Context) -> Self {
+    fn open(path: &Path, scan: Scan, ctx: &egui::Context) -> Self {
         // Opening a folder inside a repository opens the repository itself.
         let (root, is_git) = match git::find_root(path) {
             Some(root) => (root, true),
             None => (path.to_owned(), false),
         };
-        let name = root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.display().to_string());
+        // The folder's own repository is there from the first frame; any in
+        // its subfolders arrive from the folder worker's first look.
+        let repos = if is_git {
+            let github = git::github_slug(&root);
+            vec![GitRepo::new(
+                root.clone(),
+                String::new(),
+                Some(github),
+                true,
+                ctx,
+            )]
+        } else {
+            Vec::new()
+        };
         let mut repo = Self {
-            worker: Worker::new(&root, is_git, ctx),
+            worker: Worker::folder(&root, scan, ctx),
             tree: Tree::new(&root),
+            name: folder_name(&root),
             root,
-            name,
-            is_git,
-            status: Status::default(),
-            status_loaded: false,
+            repos,
+            active: 0,
+            root_is_repo: is_git,
+            scanned: false,
+            repo_filter: String::new(),
             decorations: Decorations::default(),
-            branches: Vec::new(),
-            worktrees: Vec::new(),
-            stashes: Vec::new(),
-            commits: Vec::new(),
-            graph: Vec::new(),
-            commit_info: HashMap::new(),
-            github: None,
-            undone_message: None,
-            confirm_drop_stash: None,
             tab: Tab::Files,
             view: View::Empty,
-            commit_message: String::new(),
-            busy: None,
-            confirm_discard: None,
-            confirm_discard_all: false,
-            worktree_filter: String::new(),
-            branch_filter: String::new(),
             search: SearchState::default(),
             files: None,
             quick_open: None,
             terminals: Terminals::default(),
         };
-        repo.worker.refresh();
         // Land on the README, the way a repository page would.
         if let Some(readme) = (0..repo.tree.len())
             .map(|i| repo.tree.row(i))
@@ -474,10 +594,185 @@ impl Repo {
         repo
     }
 
-    /// Re-reads the file tree and git status from disk.
+    /// Re-reads the file tree and git status from disk, and looks for
+    /// repositories again.
     fn refresh(&mut self) {
         self.tree.refresh();
-        self.worker.refresh();
+        for git in &self.repos {
+            git.worker.refresh();
+        }
+        self.worker.rescan();
+    }
+
+    /// The repository the Git tab shows, if the folder has any.
+    pub fn git(&self) -> Option<&GitRepo> {
+        self.repos.get(self.active)
+    }
+
+    pub fn git_mut(&mut self) -> Option<&mut GitRepo> {
+        self.repos.get_mut(self.active)
+    }
+
+    /// Whether there is any git repository in the folder.
+    pub fn has_git(&self) -> bool {
+        !self.repos.is_empty()
+    }
+
+    /// Whether the Git tab needs to say which repository it shows: there is
+    /// more than one, or the only one is in a subfolder.
+    pub fn shows_repo_picker(&self) -> bool {
+        self.repos.len() > 1 || self.repos.first().is_some_and(|r| !r.prefix.is_empty())
+    }
+
+    /// The open folder is a repository itself.
+    fn root_is_git(&self) -> bool {
+        self.repos.first().is_some_and(|r| r.prefix.is_empty())
+    }
+
+    /// Changes in every repository, for the Git tab's badge.
+    pub fn change_count(&self) -> usize {
+        self.repos.iter().map(|r| r.status.change_count()).sum()
+    }
+
+    /// Which repository a file (a path from the folder) is in.
+    fn owner(&self, rel: &str) -> Option<usize> {
+        repos::owner(self.repos.iter().map(|r| r.prefix.as_str()), rel)
+    }
+
+    /// Shows repository `index` in the Git tab. A diff or commit from
+    /// another repository is closed, as its buttons act on the one shown.
+    fn set_active(&mut self, index: usize) {
+        if index >= self.repos.len() || index == self.active {
+            return;
+        }
+        self.active = index;
+        let root = &self.repos[index].root;
+        let other = match &self.view {
+            View::Diff(view) => &view.repo != root,
+            View::Commit(view) => &view.repo != root,
+            _ => false,
+        };
+        if other {
+            self.view = View::Empty;
+            self.unwatch_diffs();
+        }
+        self.select_worker();
+    }
+
+    /// Tells each repository's worker whether it is the one shown.
+    fn select_worker(&self) {
+        for (i, git) in self.repos.iter().enumerate() {
+            git.worker.set_selected(i == self.active);
+        }
+    }
+
+    /// Stops every repository watching a diff.
+    fn unwatch_diffs(&self) {
+        for git in &self.repos {
+            git.worker.watch(Watch::Nothing);
+        }
+    }
+
+    /// Where a search (`whole_folder`) or quick open looks: in each
+    /// repository, so their ignore files are honoured, or for a search in
+    /// a folder that is not one, everywhere in it.
+    fn scopes(&self, whole_folder: bool) -> Vec<Scope> {
+        if whole_folder && !self.root_is_git() {
+            // That covers the repositories in it too.
+            return vec![Scope {
+                prefix: String::new(),
+                root: self.root.clone(),
+                is_git: false,
+            }];
+        }
+        self.repos
+            .iter()
+            .map(|r| Scope {
+                prefix: r.prefix.clone(),
+                root: r.root.clone(),
+                is_git: true,
+            })
+            .collect()
+    }
+
+    /// Takes in what a look for repositories found: keeps those still
+    /// there as they are, starts on new ones, and lets go of the rest.
+    fn set_repos(&mut self, found: Found, ctx: &egui::Context) {
+        let mut wanted = Vec::new();
+        if found.root || self.root_is_repo {
+            wanted.push(String::new());
+        }
+        wanted.extend(found.nested);
+        let current: Vec<&str> = self.repos.iter().map(|r| r.prefix.as_str()).collect();
+        if current == wanted {
+            return;
+        }
+        let shown = self.git().map(|g| g.root.clone());
+        let mut old = std::mem::take(&mut self.repos);
+        for prefix in wanted {
+            match old.iter().position(|r| r.prefix == prefix) {
+                Some(at) => self.repos.push(old.remove(at)),
+                None => {
+                    let root = if prefix.is_empty() {
+                        self.root.clone()
+                    } else {
+                        self.root.join(&prefix)
+                    };
+                    // Not shown yet: `select_worker` below says if it is.
+                    self.repos
+                        .push(GitRepo::new(root, prefix, None, false, ctx));
+                }
+            }
+        }
+        // What is left in `old` is dropped here, which ends its worker.
+        drop(old);
+        self.active = shown
+            .and_then(|root| self.repos.iter().position(|r| r.root == root))
+            .or_else(|| self.open_rel().and_then(|rel| self.owner(rel)))
+            .unwrap_or(0);
+        let gone = |root: &PathBuf| !self.repos.iter().any(|r| &r.root == root);
+        let stale = match &self.view {
+            View::Diff(view) => gone(&view.repo),
+            View::Commit(view) => gone(&view.repo),
+            _ => false,
+        };
+        if stale {
+            self.view = View::Empty;
+        }
+        self.select_worker();
+        self.decorate();
+        self.tree.refresh();
+    }
+
+    /// Rebuilds the file tree's marks from every repository's status.
+    fn decorate(&mut self) {
+        self.decorations =
+            Decorations::build(self.repos.iter().map(|r| (r.prefix.as_str(), &r.status)));
+    }
+
+    /// Asks the repository a file is in for a fresh status.
+    fn refresh_owner(&self, rel: &str) {
+        if let Some(git) = self.owner(rel).and_then(|i| self.repos.get(i)) {
+            git.worker.refresh();
+        }
+    }
+
+    /// Looks up who last changed each line of a file, in the repository it
+    /// is in.
+    fn blame(&self, rel: &str) {
+        if let Some(git) = self.owner(rel).and_then(|i| self.repos.get(i))
+            && let Some(path) = repos::within(&git.prefix, rel)
+        {
+            self.worker.blame(&git.root, path, rel);
+        }
+    }
+
+    /// The Git tab shows the repository of the file in the editor, as
+    /// VS Code's Source Control does.
+    fn follow(&mut self, rel: &str) {
+        if let Some(owner) = self.owner(rel) {
+            self.set_active(owner);
+        }
     }
 
     /// The file open in the editor, if any.
@@ -501,9 +796,11 @@ impl Repo {
         if self.open_rel() == Some(rel.as_str()) {
             return;
         }
+        self.follow(&rel);
         let token = self.worker.load_file(&rel, false);
         // Watching starts once the file has loaded and its stamp is known.
         self.worker.watch(Watch::Nothing);
+        self.unwatch_diffs();
         self.view = View::File(FileView {
             preview: document::preview_kind(&rel) != Preview::None,
             rel,
@@ -524,6 +821,8 @@ impl Repo {
         if self.open_rel() == Some(rel.as_str()) {
             return;
         }
+        self.follow(&rel);
+        self.unwatch_diffs();
         let token = self.worker.token();
         let file = document::new_file(&self.root.join(&rel));
         // Nothing on disk yet, so nothing has changed until something appears.
@@ -568,12 +867,21 @@ impl Repo {
             return;
         }
         self.search.searching = true;
-        self.search.token = self.worker.search(query, self.search.options);
+        let scopes = self.scopes(true);
+        self.search.token = self.worker.search(query, self.search.options, scopes);
     }
 
+    /// Shows a change in the repository the Git tab shows.
     fn open_diff(&mut self, change: Change, staged: bool) {
-        let token = self.worker.diff(change.clone(), staged);
+        self.worker.watch(Watch::Nothing);
+        self.unwatch_diffs();
+        let Some(git) = self.repos.get_mut(self.active) else {
+            return;
+        };
+        let token = git.worker.diff(change.clone(), staged);
         self.view = View::Diff(DiffView {
+            repo: git.root.clone(),
+            prefix: git.prefix.clone(),
             change,
             staged,
             token,
@@ -581,45 +889,35 @@ impl Repo {
         });
     }
 
+    /// Shows a commit from the history of the repository the Git tab shows.
     fn open_commit(&mut self, hash: &str) {
-        let Some(commit) = self.commits.iter().find(|c| c.hash == hash).cloned() else {
+        let Some(git) = self.repos.get_mut(self.active) else {
             return;
         };
-        let token = self.worker.commit(commit.hash.clone());
-        if !self.commit_info.contains_key(&commit.hash) {
-            self.commit_info.insert(commit.hash.clone(), None);
-            self.worker.commit_info(commit.hash.clone());
+        let Some(commit) = git.commits.iter().find(|c| c.hash == hash).cloned() else {
+            return;
+        };
+        let token = git.worker.commit(commit.hash.clone());
+        if !git.commit_info.contains_key(&commit.hash) {
+            git.commit_info.insert(commit.hash.clone(), None);
+            git.worker.commit_info(commit.hash.clone());
         }
+        let root = git.root.clone();
         self.worker.watch(Watch::Nothing);
+        self.unwatch_diffs();
         self.view = View::Commit(CommitView {
+            repo: root,
             commit,
             token,
             detail: None,
         });
     }
 
+    /// Runs a git action in the repository the Git tab shows.
     fn run(&mut self, action: Action) {
-        if self.busy.is_none() {
-            if matches!(action, Action::UndoCommit) {
-                self.undone_message = git::last_commit_message(&self.root);
-            }
-            self.busy = Some(action.label());
-            self.worker.act(action);
+        if let Some(git) = self.git_mut() {
+            git.run(action);
         }
-    }
-
-    /// Whether the last commit can still be rewritten: there is one, and it
-    /// has not been pushed.
-    pub fn can_rewrite_last_commit(&self) -> bool {
-        self.busy.is_none()
-            && self.status.head.is_some()
-            && (self.status.upstream.is_none() || self.status.ahead > 0)
-    }
-
-    pub fn can_commit(&self) -> bool {
-        self.busy.is_none()
-            && !self.status.staged.is_empty()
-            && !self.commit_message.trim().is_empty()
     }
 
     /// Called after each edit: marks the buffer and asks for fresh colors.
@@ -693,8 +991,9 @@ impl Repo {
             rel: view.rel.clone(),
             stamp: file.stamp,
         });
-        self.worker.blame(&view.rel);
-        self.worker.refresh();
+        let rel = view.rel.clone();
+        self.blame(&rel);
+        self.refresh_owner(&rel);
         if new {
             self.tree.refresh();
         }
@@ -717,7 +1016,8 @@ impl Repo {
                     ..
                 })
             ) {
-                self.worker.blame(&view.rel);
+                let rel = view.rel.clone();
+                self.blame(&rel);
             }
         }
     }
@@ -738,70 +1038,131 @@ impl Repo {
         }
     }
 
-    /// After a status change, keeps an open diff pointed at the right entry.
-    fn sync_diff(&mut self) {
+    /// After a status change in repository `index`, keeps an open diff from
+    /// it pointed at the right entry.
+    fn sync_diff(&mut self, index: usize) {
+        let git = &mut self.repos[index];
         let View::Diff(view) = &mut self.view else {
             return;
         };
+        if view.repo != git.root {
+            return;
+        }
         let find = |list: &[Change]| list.iter().find(|c| c.path == view.change.path).cloned();
         let (same_side, other_side) = if view.staged {
-            (find(&self.status.staged), find(&self.status.unstaged))
+            (find(&git.status.staged), find(&git.status.unstaged))
         } else {
-            (find(&self.status.unstaged), find(&self.status.staged))
+            (find(&git.status.unstaged), find(&git.status.staged))
         };
         if let Some(change) = same_side {
-            view.token = self.worker.diff(change.clone(), view.staged);
+            view.token = git.worker.diff(change.clone(), view.staged);
             view.change = change;
         } else if let Some(change) = other_side {
             // The file was just staged or unstaged: follow it.
             view.staged = !view.staged;
-            view.token = self.worker.diff(change.clone(), view.staged);
+            view.token = git.worker.diff(change.clone(), view.staged);
             view.change = change;
         } else {
             self.view = View::Empty;
-            self.worker.watch(Watch::Nothing);
+            git.worker.watch(Watch::Nothing);
         }
     }
 
-    fn handle(&mut self, event: Event, toast: &mut Option<Toast>, ctx: &egui::Context) {
+    /// Takes in what the workers have sent since the last frame.
+    fn pump(&mut self, toast: &mut Option<Toast>, ctx: &egui::Context) {
+        while let Some(event) = self.worker.poll() {
+            self.handle(event, ctx);
+        }
+        let mut index = 0;
+        while index < self.repos.len() {
+            while let Some(event) = self.repos.get(index).and_then(|r| r.worker.poll()) {
+                self.handle_git(index, event, toast, ctx);
+            }
+            index += 1;
+        }
+    }
+
+    /// An event from repository `index`'s worker.
+    fn handle_git(
+        &mut self,
+        index: usize,
+        event: Event,
+        toast: &mut Option<Toast>,
+        ctx: &egui::Context,
+    ) {
         let now = ctx.input(|i| i.time);
+        // With several repositories, a message says which one it is about.
+        let several = self.repos.len() > 1;
+        let git = &mut self.repos[index];
+        let about = |e: String, git: &GitRepo| {
+            if several {
+                format!("{}: {e}", git.label())
+            } else {
+                e
+            }
+        };
         match event {
             Event::Status(result) => match result {
                 Ok(status) => {
-                    if status != self.status || !self.status_loaded {
-                        self.decorations = Decorations::build(&status);
-                        self.status = status;
+                    let changed = status != git.status || !git.status_loaded;
+                    git.status = status;
+                    git.status_loaded = true;
+                    if changed {
+                        self.decorate();
                         self.tree.refresh();
                     }
-                    self.status_loaded = true;
-                    self.sync_diff();
+                    self.sync_diff(index);
                 }
                 Err(e) => {
-                    if !self.status_loaded {
-                        *toast = Some(Toast::error(e, now));
+                    if !git.status_loaded {
+                        *toast = Some(Toast::error(about(e, git), now));
                     }
-                    self.status_loaded = true;
+                    git.status_loaded = true;
                 }
             },
+            Event::GitHub(slug) => git.github = slug,
             Event::Refs(refs) => {
-                self.branches = refs.branches;
-                self.worktrees = refs.worktrees;
-                self.stashes = refs.stashes;
-                if self.commits != refs.commits {
-                    self.graph = crate::graph::layout(&refs.commits);
-                    self.commits = refs.commits;
+                git.branches = refs.branches;
+                git.worktrees = refs.worktrees;
+                git.stashes = refs.stashes;
+                if git.commits != refs.commits {
+                    git.graph = crate::graph::layout(&refs.commits);
+                    git.commits = refs.commits;
                     // The open commit may have been amended away or pulled in.
                     if let View::Commit(view) = &mut self.view
-                        && let Some(fresh) =
-                            self.commits.iter().find(|c| c.hash == view.commit.hash)
+                        && view.repo == git.root
+                        && let Some(fresh) = git.commits.iter().find(|c| c.hash == view.commit.hash)
                     {
                         view.commit = fresh.clone();
                     }
                 }
             }
             Event::CommitInfo { hash, result } => {
-                self.commit_info.insert(hash, Some(result));
+                git.commit_info.insert(hash, Some(result));
             }
+            Event::ActionDone { action, result } => {
+                git.busy = None;
+                match result {
+                    Ok(()) => match action {
+                        Action::Commit(_)
+                        | Action::CommitAll(_)
+                        | Action::Amend(_)
+                        | Action::AmendAll(_) => git.commit_message.clear(),
+                        // The message comes back with the changes, ready to edit.
+                        Action::UndoCommit => {
+                            if let Some(message) = git.undone_message.take()
+                                && git.commit_message.trim().is_empty()
+                            {
+                                git.commit_message = message;
+                            }
+                        }
+                        _ => {}
+                    },
+                    Err(e) => *toast = Some(Toast::error(about(e, git), now)),
+                }
+            }
+            // Tokens are unique across workers, so these can only match a
+            // view from this repository.
             Event::Commit { token, result } => {
                 if let View::Commit(view) = &mut self.view
                     && view.token == token
@@ -817,26 +1178,17 @@ impl Repo {
                     view.diff = Some(result);
                 }
             }
-            Event::ActionDone { action, result } => {
-                self.busy = None;
-                match result {
-                    Ok(()) => match action {
-                        Action::Commit(_)
-                        | Action::CommitAll(_)
-                        | Action::Amend(_)
-                        | Action::AmendAll(_) => self.commit_message.clear(),
-                        // The message comes back with the changes, ready to edit.
-                        Action::UndoCommit => {
-                            if let Some(message) = self.undone_message.take()
-                                && self.commit_message.trim().is_empty()
-                            {
-                                self.commit_message = message;
-                            }
-                        }
-                        _ => {}
-                    },
-                    Err(e) => *toast = Some(Toast::error(e, now)),
-                }
+            // Only the folder's worker sends the rest.
+            _ => {}
+        }
+    }
+
+    /// An event from the folder's own worker.
+    fn handle(&mut self, event: Event, ctx: &egui::Context) {
+        match event {
+            Event::Repos(found) => {
+                self.scanned = true;
+                self.set_repos(found, ctx);
             }
             Event::File { token, file } => {
                 if let View::File(view) = &mut self.view
@@ -854,10 +1206,11 @@ impl Repo {
                         Body::Text(doc) if doc.editable => Some(EditBuffer::new(doc, token)),
                         _ => None,
                     };
-                    if matches!(file.body, Body::Text(_)) {
-                        self.worker.blame(&view.rel);
-                    }
+                    let blame = matches!(file.body, Body::Text(_)).then(|| view.rel.clone());
                     view.file = Some(file);
+                    if let Some(rel) = blame {
+                        self.blame(&rel);
+                    }
                 }
             }
             Event::Highlights { token, highlights } => {
@@ -912,6 +1265,8 @@ impl Repo {
                     }
                 }
             }
+            // Each repository's worker sends the rest.
+            _ => {}
         }
     }
 }
@@ -1066,10 +1421,13 @@ impl App {
     fn open_repo(&mut self, path: &Path, ctx: &egui::Context) {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         let path = cli::strip_verbatim(path);
-        let repo = Repo::open(&path, ctx);
-        let mut repo = repo;
-        repo.github = repo.is_git.then(|| git::github_slug(&repo.root)).flatten();
-        self.images.set_repository(&repo.root, repo.github.clone());
+        let repo = Repo::open(&path, self.settings.scan(), ctx);
+        let github = repo
+            .repos
+            .first()
+            .filter(|r| r.prefix.is_empty())
+            .and_then(|r| r.github.clone());
+        self.images.set_repository(&repo.root, github);
         self.store
             .recent(&mut self.settings, RecentOp::Open(repo.root.clone()));
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
@@ -1244,10 +1602,11 @@ impl App {
         }
 
         if let Some(repo) = &mut self.repo {
-            while let Some(event) = repo.worker.poll() {
-                repo.handle(event, &mut self.toast, ctx);
+            repo.pump(&mut self.toast, ctx);
+            for git in &repo.repos {
+                git.worker.set_auto_fetch(self.settings.auto_fetch);
             }
-            repo.worker.set_auto_fetch(self.settings.auto_fetch);
+            repo.worker.set_scan(self.settings.scan());
             repo.set_blame(self.settings.blame);
             repo.terminals.pump();
 
@@ -1264,6 +1623,9 @@ impl App {
                 // The worker only polls for outside changes while we have focus;
                 // catch up on anything missed as soon as it comes back.
                 repo.worker.set_active(focused);
+                for git in &repo.repos {
+                    git.worker.set_active(focused);
+                }
                 if focused {
                     repo.refresh();
                 }
@@ -1402,7 +1764,7 @@ impl App {
                     (Key::Num2, Tab::Search),
                     (Key::Num3, Tab::Git),
                 ] {
-                    if i.consume_shortcut(&shortcut(key)) && (tab != Tab::Git || repo.is_git) {
+                    if i.consume_shortcut(&shortcut(key)) && (tab != Tab::Git || repo.has_git()) {
                         repo.tab = tab;
                         self.settings.sidebar_open = true;
                     }
@@ -1555,7 +1917,7 @@ impl App {
                 if repo.quick_open.take().is_none() {
                     repo.quick_open = Some(QuickOpen::default());
                     // Fetched each time, so new files are there to be found.
-                    repo.worker.list_files();
+                    repo.worker.list_files(repo.scopes(false));
                 }
             }
             (Cmd::ToggleFind, Some(repo)) => {
@@ -1614,41 +1976,68 @@ impl App {
                     repo.terminals.grab_focus = repo.terminals.open;
                 }
             }
-            (Cmd::AskDiscardAll, Some(repo)) => repo.confirm_discard_all = true,
-            (Cmd::AskDropStash(stash), Some(repo)) => repo.confirm_drop_stash = Some(stash),
+            (Cmd::AskDiscardAll, Some(repo)) => {
+                if let Some(git) = repo.git_mut() {
+                    git.confirm_discard_all = true;
+                }
+            }
+            (Cmd::AskDropStash(stash), Some(repo)) => {
+                if let Some(git) = repo.git_mut() {
+                    git.confirm_drop_stash = Some(stash);
+                }
+            }
             (Cmd::OpenCommit(hash), Some(repo)) => repo.open_commit(&hash),
+            (Cmd::SelectRepo(root), Some(repo)) => {
+                if let Some(index) = repo.repos.iter().position(|r| r.root == root) {
+                    repo.set_active(index);
+                }
+            }
             (Cmd::ToggleHistory, _) => {
                 self.settings.history_open = !self.settings.history_open;
             }
             (Cmd::LoadCommitInfo(hash), Some(repo)) => {
-                if !repo.commit_info.contains_key(&hash) {
-                    repo.commit_info.insert(hash.clone(), None);
-                    repo.worker.commit_info(hash);
+                if let Some(git) = repo.git_mut()
+                    && !git.commit_info.contains_key(&hash)
+                {
+                    git.commit_info.insert(hash.clone(), None);
+                    git.worker.commit_info(hash);
                 }
             }
             (Cmd::Amend, Some(repo)) => {
-                let message = repo.commit_message.trim().to_owned();
-                repo.run(Action::Amend(message));
+                if let Some(git) = repo.git_mut() {
+                    let message = git.commit_message.trim().to_owned();
+                    git.run(Action::Amend(message));
+                }
             }
             (Cmd::AmendAll, Some(repo)) => {
-                let message = repo.commit_message.trim().to_owned();
-                repo.run(Action::AmendAll(message));
+                if let Some(git) = repo.git_mut() {
+                    let message = git.commit_message.trim().to_owned();
+                    git.run(Action::AmendAll(message));
+                }
             }
             (Cmd::CommitAll, Some(repo)) => {
-                let message = repo.commit_message.trim().to_owned();
-                if !message.is_empty() && repo.status.change_count() > 0 {
-                    repo.run(Action::CommitAll(message));
+                if let Some(git) = repo.git_mut() {
+                    let message = git.commit_message.trim().to_owned();
+                    if !message.is_empty() && git.status.change_count() > 0 {
+                        git.run(Action::CommitAll(message));
+                    }
                 }
             }
             (Cmd::OpenDiff { change, staged }, Some(repo)) => repo.open_diff(change, staged),
             (Cmd::Act(action), Some(repo)) => repo.run(action),
             (Cmd::Commit, Some(repo)) => {
-                if repo.can_commit() {
-                    let message = repo.commit_message.trim().to_owned();
-                    repo.run(Action::Commit(message));
+                if let Some(git) = repo.git_mut()
+                    && git.can_commit()
+                {
+                    let message = git.commit_message.trim().to_owned();
+                    git.run(Action::Commit(message));
                 }
             }
-            (Cmd::AskDiscard(change), Some(repo)) => repo.confirm_discard = Some(change),
+            (Cmd::AskDiscard(change), Some(repo)) => {
+                if let Some(git) = repo.git_mut() {
+                    git.confirm_discard = Some(change);
+                }
+            }
             (Cmd::Refresh, Some(repo)) => repo.refresh(),
             (Cmd::Edited, Some(repo)) => repo.edited(now),
             (Cmd::Save, Some(repo)) => {
@@ -1781,8 +2170,240 @@ fn create_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+impl Repo {
+    /// Opens a folder as a window does, then takes in what the workers send
+    /// until `ready` says it has what a test needs. Panics after a while.
+    pub fn open_settled(
+        path: &Path,
+        scan: Scan,
+        ctx: &egui::Context,
+        ready: impl Fn(&Self) -> bool,
+    ) -> Self {
+        let mut repo = Self::open(path, scan, ctx);
+        repo.settle(ctx, ready);
+        repo
+    }
+
+    pub fn settle(&mut self, ctx: &egui::Context, ready: impl Fn(&Self) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut toast = None;
+        loop {
+            self.pump(&mut toast, ctx);
+            if ready(self) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "gave up waiting; repositories: {:?}",
+                self.repos.iter().map(GitRepo::label).collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Every repository has been found and has its status.
+    pub fn loaded(&self) -> bool {
+        self.scanned && self.repos.iter().all(|r| r.status_loaded)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repos::tests::TempDir;
+
+    const SCAN: Scan = Scan {
+        nested: true,
+        depth: 2,
+    };
+
+    fn labels(repo: &Repo) -> Vec<&str> {
+        repo.repos.iter().map(GitRepo::label).collect()
+    }
+
+    /// A folder that is not a repository, holding two that are.
+    #[test]
+    fn a_folder_of_repositories_shows_each_one() {
+        let dir = TempDir::new("multi-folder");
+        dir.repo("app");
+        dir.repo("libs/core");
+        dir.write("app/new.txt", "needle\n");
+        dir.write("libs/core/README.md", "# changed\nneedle\n");
+        let ctx = egui::Context::default();
+        let mut repo = Repo::open_settled(&dir.0, SCAN, &ctx, |r| r.loaded() && r.repos.len() == 2);
+        assert_eq!(labels(&repo), ["app", "libs/core"]);
+        assert!(repo.has_git() && repo.shows_repo_picker());
+        assert_eq!(repo.change_count(), 2);
+
+        // The file tree marks each file from the repository it is in.
+        let marks = &repo.decorations;
+        assert_eq!(marks.file("app/new.txt"), Some(ChangeKind::Untracked));
+        assert_eq!(
+            marks.file("libs/core/README.md"),
+            Some(ChangeKind::Modified)
+        );
+        assert!(marks.dir_is_dirty("libs") && marks.dir_is_dirty("libs/core"));
+        assert_eq!(marks.file("app/README.md"), None);
+
+        // The Git tab follows the file in the editor.
+        assert_eq!(repo.active, 0);
+        repo.open_file("libs/core/README.md".to_owned());
+        assert_eq!(repo.active, 1);
+        repo.settle(&ctx, |r| !r.repos[1].branches.is_empty());
+        assert_eq!(repo.git().unwrap().status.branch.as_deref(), Some("main"));
+
+        // A diff from it is closed when another repository is picked, as its
+        // buttons would act on that one.
+        let change = repo.repos[1].status.unstaged[0].clone();
+        repo.open_diff(change, false);
+        repo.settle(
+            &ctx,
+            |r| matches!(&r.view, View::Diff(v) if v.diff.is_some()),
+        );
+        match &repo.view {
+            View::Diff(view) => {
+                assert_eq!(view.prefix, "libs/core");
+                assert!(matches!(&view.diff, Some(Ok(d)) if d.additions == 2));
+            }
+            _ => panic!("expected a diff"),
+        }
+        repo.set_active(0);
+        assert!(matches!(repo.view, View::Empty));
+
+        // Search finds matches in both, with paths from the folder.
+        repo.search.query = "needle".to_owned();
+        repo.run_search();
+        repo.settle(&ctx, |r| r.search.results.is_some());
+        let found = repo.search.results.as_ref().unwrap().as_ref().unwrap();
+        let mut paths: Vec<_> = found.files.iter().map(|f| f.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, ["app/new.txt", "libs/core/README.md"]);
+
+        // A repository made while the folder is open turns up, and one
+        // taken away goes, without opening the folder again.
+        dir.repo("tools/cli");
+        repo.refresh();
+        repo.settle(&ctx, |r| r.repos.len() == 3 && r.loaded());
+        assert_eq!(labels(&repo), ["app", "libs/core", "tools/cli"]);
+        repo.set_active(2);
+        // Its worker may be running git in there at this moment: try again.
+        let mut removed = std::fs::remove_dir_all(dir.0.join("tools"));
+        for _ in 0..50 {
+            if removed.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            removed = std::fs::remove_dir_all(dir.0.join("tools"));
+        }
+        removed.unwrap();
+        repo.refresh();
+        repo.settle(&ctx, |r| r.repos.len() == 2);
+        assert_eq!(labels(&repo), ["app", "libs/core"]);
+        assert!(repo.active < 2);
+
+        // Turned off in Settings, only the folder's own would count: none.
+        repo.worker.set_scan(Scan {
+            nested: false,
+            ..SCAN
+        });
+        repo.settle(&ctx, |r| r.repos.is_empty());
+        assert!(!repo.has_git() && repo.git().is_none());
+    }
+
+    /// A repository with another one inside it, as with a vendored clone.
+    #[test]
+    fn a_repository_with_one_inside_keeps_them_apart() {
+        let dir = TempDir::new("multi-root");
+        dir.repo("");
+        dir.repo("vendor/lib");
+        dir.write("notes.txt", "needle\n");
+        dir.write("vendor/lib/src/a.rs", "// needle\n");
+        let ctx = egui::Context::default();
+        let mut repo = Repo::open(&dir.0, SCAN, &ctx);
+        // The folder's own repository is there at once.
+        assert_eq!(repo.repos.len(), 1);
+        assert!(!repo.shows_repo_picker());
+        repo.settle(&ctx, |r| r.loaded() && r.repos.len() == 2);
+        let name = repo.name.clone();
+        assert_eq!(labels(&repo), [name.as_str(), "vendor/lib"]);
+        assert_eq!(repo.active, 0, "the README at the top is open");
+
+        let marks = &repo.decorations;
+        assert_eq!(marks.file("notes.txt"), Some(ChangeKind::Untracked));
+        assert_eq!(
+            marks.file("vendor/lib/src/a.rs"),
+            Some(ChangeKind::Untracked)
+        );
+        // The outer one lists the inner one as a single untracked folder.
+        let outer: Vec<_> = repo.repos[0]
+            .status
+            .unstaged
+            .iter()
+            .map(|c| c.path.as_str())
+            .collect();
+        assert_eq!(outer, ["notes.txt", "vendor/lib/"]);
+        let inner: Vec<_> = repo.repos[1]
+            .status
+            .unstaged
+            .iter()
+            .map(|c| c.path.as_str())
+            .collect();
+        assert_eq!(inner, ["src/a.rs"]);
+
+        // Search and quick open look in each repository, once.
+        repo.search.query = "needle".to_owned();
+        repo.run_search();
+        repo.settle(&ctx, |r| r.search.results.is_some());
+        let found = repo.search.results.as_ref().unwrap().as_ref().unwrap();
+        let paths: Vec<_> = found.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["notes.txt", "vendor/lib/src/a.rs"]);
+        repo.worker.list_files(repo.scopes(false));
+        repo.settle(&ctx, |r| r.files.is_some());
+        assert_eq!(
+            repo.files.as_deref().unwrap(),
+            [
+                "README.md",
+                "notes.txt",
+                "vendor/lib/README.md",
+                "vendor/lib/src/a.rs"
+            ]
+        );
+
+        // Blame comes from the repository the file is in.
+        repo.worker.set_blame(true);
+        repo.open_file("vendor/lib/README.md".to_owned());
+        assert_eq!(repo.active, 1);
+        repo.settle(
+            &ctx,
+            |r| matches!(&r.view, View::File(v) if v.blame.is_some()),
+        );
+        if let View::File(view) = &repo.view {
+            let blame = view.blame.as_ref().unwrap();
+            assert_eq!(blame.len(), 1);
+            assert_eq!(blame[0].summary, "first");
+        }
+
+        // An action runs in the repository shown.
+        repo.run(Action::StageAll);
+        repo.settle(&ctx, |r| {
+            r.repos[1].busy.is_none() && !r.repos[1].status.staged.is_empty()
+        });
+        assert_eq!(repo.repos[1].status.staged[0].path, "src/a.rs");
+        assert!(repo.repos[0].status.staged.is_empty());
+    }
+
+    /// Only the folder's own repository: nothing about the Git tab changes.
+    #[test]
+    fn one_repository_looks_as_it_always_did() {
+        let dir = TempDir::new("multi-single");
+        dir.repo("");
+        dir.write("src/main.rs", "fn main() {}\n");
+        let ctx = egui::Context::default();
+        let repo = Repo::open_settled(&dir.0, SCAN, &ctx, Repo::loaded);
+        assert_eq!(repo.repos.len(), 1);
+        assert!(!repo.shows_repo_picker());
+        assert_eq!(repo.change_count(), 1);
+    }
 
     #[test]
     fn a_new_file_never_replaces_one_that_appeared() {

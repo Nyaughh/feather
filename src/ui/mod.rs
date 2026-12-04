@@ -14,7 +14,7 @@ use eframe::egui::{
     Modal, Order, Panel, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2,
 };
 
-use crate::app::{App, Cmd, Repo, Toast, ToastKind};
+use crate::app::{App, Cmd, GitRepo, Toast, ToastKind};
 use crate::git::ChangeKind;
 use crate::settings::{Settings, TerminalDock};
 use crate::theme::{self, icon};
@@ -143,9 +143,11 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                         });
                 });
 
-            discard_modal(&ctx, repo, cmds);
-            discard_all_modal(&ctx, repo, cmds);
-            drop_stash_modal(&ctx, repo, cmds);
+            if let Some(git) = repo.git_mut() {
+                discard_modal(&ctx, git, cmds);
+                discard_all_modal(&ctx, git, cmds);
+                drop_stash_modal(&ctx, git, cmds);
+            }
             search::quick_open(&ctx, repo, cmds);
         }
     }
@@ -375,7 +377,7 @@ fn dialog(ctx: &egui::Context, name: &str, add: impl FnOnce(&mut Ui)) -> bool {
         .should_close()
 }
 
-fn discard_modal(ctx: &egui::Context, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
+fn discard_modal(ctx: &egui::Context, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
     let Some(change) = repo.confirm_discard.clone() else {
         return;
     };
@@ -420,7 +422,7 @@ fn discard_modal(ctx: &egui::Context, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
     }
 }
 
-fn discard_all_modal(ctx: &egui::Context, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
+fn discard_all_modal(ctx: &egui::Context, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
     if !repo.confirm_discard_all {
         return;
     }
@@ -466,7 +468,7 @@ fn discard_all_modal(ctx: &egui::Context, repo: &mut Repo, cmds: &mut Vec<Cmd>) 
     }
 }
 
-fn drop_stash_modal(ctx: &egui::Context, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
+fn drop_stash_modal(ctx: &egui::Context, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
     let Some(stash) = &repo.confirm_drop_stash else {
         return;
     };

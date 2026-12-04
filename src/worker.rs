@@ -1,10 +1,13 @@
 //! Background work. Nothing that touches the disk for longer than a single
 //! directory listing, and nothing that runs `git`, happens on the UI thread.
 //!
-//! Local git commands run one at a time on a dedicated thread (they share the
-//! index lock). That thread also polls for outside changes - a new status, a
-//! different diff, an edited file - and only wakes the UI when something
-//! actually changed, so an idle window does no drawing at all.
+//! Each repository in the open folder gets a worker of its own: its local git
+//! commands run one at a time on a dedicated thread (they share the index
+//! lock), and that thread polls for outside changes - a new status, a
+//! different diff - and only wakes the UI when something actually changed, so
+//! an idle window does no drawing at all. The folder itself has one more
+//! worker, for files: it loads and watches them, searches, and looks for
+//! repositories appearing or going away.
 //!
 //! Network commands and file loads get their own short-lived threads so a slow
 //! push or a huge file never delays a status refresh.
@@ -23,6 +26,7 @@ use crate::git::{
     self, BlameLine, Branch, Change, Commit, CommitInfo, SearchOptions, SearchResults, Stash,
     Status, Worktree,
 };
+use crate::repos::{self, Found, Scan};
 
 /// How often to look for outside changes while the window has focus.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -30,6 +34,18 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const REFS_EVERY: u32 = 5;
 /// How often to fetch from the remote when that is turned on.
 const FETCH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// A repository other than the one the Git tab shows reads its status only
+/// every few polls, so many repositories cost little more than one.
+const BACKGROUND_EVERY: u32 = 3;
+/// Look for repositories added to or removed from the folder every few polls.
+const SCAN_EVERY: u32 = 5;
+/// At most this many automatic fetches at once, however many repositories.
+const MAX_FETCHES: usize = 2;
+/// Automatic fetches running right now, across every repository.
+static FETCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Tokens are unique across every worker, so a late reply from one
+/// repository can never be taken for another's.
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -109,6 +125,8 @@ pub enum Watch {
 
 enum Job {
     Refresh,
+    /// Look for repositories in the folder now.
+    Scan,
     Diff {
         change: Change,
         staged: bool,
@@ -124,6 +142,10 @@ enum Job {
 
 pub enum Event {
     Status(Result<Status, String>),
+    /// The repository's `owner/name` on GitHub, if it is there.
+    GitHub(Option<String>),
+    /// The repositories in the folder, when they change.
+    Repos(Found),
     Refs(Refs),
     Diff {
         token: u64,
@@ -180,6 +202,10 @@ pub enum Event {
 struct Shared {
     /// Poll only while the window is focused.
     active: AtomicBool,
+    /// This is the repository the Git tab shows, so it is kept fresh first.
+    selected: AtomicBool,
+    /// How to look for repositories; `None` for a repository's own worker.
+    scan: Mutex<Option<Scan>>,
     /// Fetch from the remote every so often.
     auto_fetch: AtomicBool,
     blame: AtomicBool,
@@ -256,12 +282,38 @@ pub struct Worker {
     edit_generation: Arc<AtomicU64>,
     /// And for searches: typing more cancels the search for what came before.
     search_generation: Arc<AtomicU64>,
-    is_git: bool,
-    next_token: u64,
+}
+
+/// Where a search or a file listing looks: a repository, or the whole
+/// folder when it is not one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    /// Where it is in the folder; empty for the folder itself.
+    pub prefix: String,
+    pub root: PathBuf,
+    pub is_git: bool,
 }
 
 impl Worker {
-    pub fn new(root: &Path, is_git: bool, ctx: &egui::Context) -> Self {
+    /// The worker for the open folder's files. It watches the open file and
+    /// looks for repositories as `scan` says.
+    pub fn folder(root: &Path, scan: Scan, ctx: &egui::Context) -> Self {
+        let worker = Self::new(root, false, false, true, ctx);
+        if let Ok(mut current) = worker.shared.scan.lock() {
+            *current = Some(scan);
+        }
+        let _ = worker.jobs.send(Job::Scan);
+        worker
+    }
+
+    /// The worker for one repository's git state. `github` is whether to
+    /// find out if it is on GitHub, when that is not known already;
+    /// `selected` whether it starts as the repository the Git tab shows.
+    pub fn repository(root: &Path, github: bool, selected: bool, ctx: &egui::Context) -> Self {
+        Self::new(root, true, github, selected, ctx)
+    }
+
+    fn new(root: &Path, is_git: bool, github: bool, selected: bool, ctx: &egui::Context) -> Self {
         let (jobs, job_rx) = mpsc::channel::<Job>();
         let (tx, events) = mpsc::channel::<Event>();
         let outbox = Outbox {
@@ -270,9 +322,12 @@ impl Worker {
         };
         let shared = Arc::new(Shared::default());
         shared.active.store(true, Ordering::Relaxed);
+        shared.selected.store(selected, Ordering::Relaxed);
         let git_thread = GitThread {
             root: root.to_owned(),
             is_git,
+            github,
+            last_scan: None,
             outbox: outbox.clone(),
             shared: shared.clone(),
             last_status: None,
@@ -295,8 +350,6 @@ impl Worker {
             file_generation: Arc::new(AtomicU64::new(0)),
             edit_generation: Arc::new(AtomicU64::new(0)),
             search_generation: Arc::new(AtomicU64::new(0)),
-            is_git,
-            next_token: 1,
         }
     }
 
@@ -305,8 +358,35 @@ impl Worker {
     }
 
     pub fn token(&mut self) -> u64 {
-        self.next_token += 1;
-        self.next_token
+        NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Whether this is the repository the Git tab shows. One that is not
+    /// reads its status less often and leaves its branches and history be.
+    /// Becoming it reads everything at once.
+    pub fn set_selected(&self, selected: bool) {
+        if self.shared.selected.swap(selected, Ordering::Relaxed) != selected && selected {
+            self.refresh();
+        }
+    }
+
+    /// Changes how to look for repositories, looking again if it changed.
+    pub fn set_scan(&self, scan: Scan) {
+        let changed = match self.shared.scan.lock() {
+            Ok(mut current) if *current != Some(scan) && current.is_some() => {
+                *current = Some(scan);
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.rescan();
+        }
+    }
+
+    /// Looks for repositories in the folder now.
+    pub fn rescan(&self) {
+        let _ = self.jobs.send(Job::Scan);
     }
 
     /// Turns background polling on or off (it is pointless while unfocused).
@@ -380,15 +460,16 @@ impl Worker {
         }
     }
 
-    /// Searches file contents. A newer search cancels this one.
-    pub fn search(&mut self, query: String, options: SearchOptions) -> u64 {
+    /// Searches file contents in each of `scopes`, in order. A newer search
+    /// cancels this one.
+    pub fn search(&mut self, query: String, options: SearchOptions, scopes: Vec<Scope>) -> u64 {
         let token = self.token();
         self.search_generation.store(token, Ordering::Relaxed);
         let generation = self.search_generation.clone();
-        let (root, outbox, is_git) = (self.root.clone(), self.outbox.clone(), self.is_git);
+        let outbox = self.outbox.clone();
         thread::spawn(move || {
             let cancelled = || generation.load(Ordering::Relaxed) != token;
-            let result = git::search(&root, is_git, &query, options, &cancelled);
+            let result = search_scopes(&scopes, &query, options, &cancelled);
             if !cancelled() {
                 outbox.send(Event::Search { token, result });
             }
@@ -396,25 +477,44 @@ impl Worker {
         token
     }
 
-    /// Lists the repository's files for quick open.
-    pub fn list_files(&self) {
-        let (root, outbox) = (self.root.clone(), self.outbox.clone());
+    /// Lists the files in `scopes` for quick open.
+    pub fn list_files(&self, scopes: Vec<Scope>) {
+        let outbox = self.outbox.clone();
         thread::spawn(move || {
-            if let Ok(files) = git::list_files(&root) {
-                outbox.send(Event::Files(files));
+            let mut all = Vec::new();
+            let mut any = false;
+            for scope in &scopes {
+                let Ok(files) = git::list_files(&scope.root) else {
+                    continue;
+                };
+                any = true;
+                // A repository inside another is listed by it as one folder.
+                all.extend(
+                    files
+                        .iter()
+                        .filter(|f| !f.ends_with('/'))
+                        .map(|f| repos::join(&scope.prefix, f)),
+                );
+            }
+            if any {
+                all.sort_unstable();
+                all.dedup();
+                outbox.send(Event::Files(all));
             }
         });
     }
 
-    /// Looks up who last changed each line of a file.
-    pub fn blame(&self, rel: &str) {
-        if !self.is_git || !self.shared.blame.load(Ordering::Relaxed) {
+    /// Looks up who last changed each line of a file: `rel` from the
+    /// folder, which is `path` in the repository at `repo`.
+    pub fn blame(&self, repo: &Path, path: &str, rel: &str) {
+        if !self.shared.blame.load(Ordering::Relaxed) {
             return;
         }
-        let (root, outbox, rel) = (self.root.clone(), self.outbox.clone(), rel.to_owned());
+        let (root, outbox) = (repo.to_owned(), self.outbox.clone());
+        let (path, rel) = (path.to_owned(), rel.to_owned());
         thread::spawn(move || {
             // Untracked and brand-new files simply have no blame.
-            if let Ok(lines) = git::blame(&root, &rel) {
+            if let Ok(lines) = git::blame(&root, &path) {
                 outbox.send(Event::Blame { rel, lines });
             }
         });
@@ -476,6 +576,45 @@ impl Worker {
     }
 }
 
+/// Searches each scope in turn, with paths from the folder, stopping once
+/// there are as many matches as anyone reads.
+fn search_scopes(
+    scopes: &[Scope],
+    query: &str,
+    options: SearchOptions,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<SearchResults, String> {
+    let mut all = SearchResults::default();
+    let mut first_error = None;
+    for scope in scopes {
+        if cancelled() {
+            break;
+        }
+        if all.total >= git::MAX_MATCHES {
+            all.truncated = true;
+            break;
+        }
+        match git::search(&scope.root, scope.is_git, query, options, cancelled) {
+            Ok(found) => {
+                all.total += found.total;
+                all.truncated |= found.truncated;
+                all.files.extend(found.files.into_iter().map(|mut file| {
+                    file.path = repos::join(&scope.prefix, &file.path);
+                    file
+                }));
+            }
+            // A bad pattern fails the same way everywhere: say so once.
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    match first_error {
+        Some(e) if all.total == 0 => Err(e),
+        _ => Ok(all),
+    }
+}
+
 fn run_action(root: &Path, action: &Action) -> Result<(), String> {
     match action {
         Action::Stage(paths) => git::stage(root, paths),
@@ -507,6 +646,10 @@ fn run_action(root: &Path, action: &Action) -> Result<(), String> {
 struct GitThread {
     root: PathBuf,
     is_git: bool,
+    /// Find out whether the repository is on GitHub when starting.
+    github: bool,
+    /// What the last look for repositories found.
+    last_scan: Option<Found>,
     outbox: Outbox,
     shared: Arc<Shared>,
     /// What the UI was last told, so polling can stay quiet when nothing moved.
@@ -520,10 +663,17 @@ struct GitThread {
 
 impl GitThread {
     fn run(mut self, jobs: &Receiver<Job>) {
-        // Grammars take a moment to load; do it before anyone is waiting on them.
-        thread::spawn(document::warm_up);
         if self.is_git {
-            self.send_refs(true);
+            if self.github {
+                self.outbox
+                    .send(Event::GitHub(git::github_slug(&self.root)));
+            }
+            if self.selected() {
+                self.send_refs(true);
+            }
+        } else {
+            // Grammars take a moment to load; do it before anyone is waiting on them.
+            thread::spawn(document::warm_up);
         }
 
         let mut next_poll = Instant::now() + POLL_INTERVAL;
@@ -547,8 +697,11 @@ impl GitThread {
         match job {
             Job::Refresh => {
                 self.send_status(true);
-                self.send_refs(true);
+                if self.selected() {
+                    self.send_refs(true);
+                }
             }
+            Job::Scan => self.scan(true),
             Job::Diff {
                 change,
                 staged,
@@ -595,14 +748,39 @@ impl GitThread {
         }
     }
 
+    fn selected(&self) -> bool {
+        self.shared.selected.load(Ordering::Relaxed)
+    }
+
+    /// Looks for repositories in the folder, reporting what it finds when
+    /// that changed (or always, when `force`d).
+    fn scan(&mut self, force: bool) {
+        let scan = match self.shared.scan.lock() {
+            Ok(scan) => *scan,
+            Err(_) => None,
+        };
+        let Some(scan) = scan else { return };
+        let found = repos::find(&self.root, scan);
+        if force || self.last_scan.as_ref() != Some(&found) {
+            self.last_scan = Some(found.clone());
+            self.outbox.send(Event::Repos(found));
+        }
+    }
+
     /// Looks for changes made outside the app and reports only real ones.
     fn poll(&mut self) {
+        self.polls += 1;
+        if !self.is_git && self.polls.is_multiple_of(SCAN_EVERY) {
+            self.scan(false);
+        }
         self.fetch_if_due();
         // A fetch that just landed may have moved branches and ahead/behind.
         let fetched = self.shared.fetched.swap(false, Ordering::Relaxed);
-        self.send_status(fetched);
-        self.polls += 1;
-        if fetched || self.polls.is_multiple_of(REFS_EVERY) {
+        let selected = self.selected();
+        if fetched || selected || self.polls.is_multiple_of(BACKGROUND_EVERY) {
+            self.send_status(fetched);
+        }
+        if selected && (fetched || self.polls.is_multiple_of(REFS_EVERY)) {
             self.send_refs(false);
         }
 
@@ -645,10 +823,17 @@ impl GitThread {
         if !self.is_git
             || !due
             || !shared.auto_fetch.load(Ordering::Relaxed)
-            || shared.fetching.swap(true, Ordering::Relaxed)
+            || shared.fetching.load(Ordering::Relaxed)
         {
             return;
         }
+        // With many repositories, a few fetch at a time; the rest get their
+        // turn on a later poll.
+        if FETCHES.fetch_add(1, Ordering::AcqRel) >= MAX_FETCHES {
+            FETCHES.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        shared.fetching.store(true, Ordering::Relaxed);
         self.last_fetch = Some(Instant::now());
         let (root, shared) = (self.root.clone(), self.shared.clone());
         thread::spawn(move || {
@@ -656,6 +841,7 @@ impl GitThread {
             let ok = git::fetch_in_background(&root).is_ok();
             shared.fetched.store(ok, Ordering::Relaxed);
             shared.fetching.store(false, Ordering::Relaxed);
+            FETCHES.fetch_sub(1, Ordering::AcqRel);
         });
     }
 

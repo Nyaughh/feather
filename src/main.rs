@@ -14,6 +14,7 @@ mod markdown;
 #[cfg(test)]
 mod offscreen;
 mod paths;
+mod repos;
 mod safe_fs;
 mod settings;
 mod shell_command;
