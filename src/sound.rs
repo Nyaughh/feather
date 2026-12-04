@@ -19,9 +19,13 @@
 //! on another file, taken while a sound is heard and given back when it
 //! stops or pauses.
 
+mod meter;
+
+use meter::{History, Metered};
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -116,6 +120,7 @@ pub struct Director {
     /// No other Feather window was open when this one started.
     first_window: bool,
     started: bool,
+    manually_paused: bool,
     /// What was asked for last, to tell a new sound from a volume change.
     current: Option<Resolved>,
     track: u64,
@@ -127,6 +132,7 @@ impl Director {
         Self {
             first_window,
             started: false,
+            manually_paused: false,
             current: None,
             track: 0,
             want: None,
@@ -135,6 +141,24 @@ impl Director {
 
     pub fn want(&self) -> Option<&Want> {
         self.want.as_ref()
+    }
+
+    fn toggle(&mut self, ended: Option<u64>) {
+        let Some(sound) = &self.current else { return };
+        if let Some(want) = &mut self.want
+            && Some(want.track) != ended
+        {
+            self.manually_paused = want.active;
+            want.active = !self.manually_paused;
+        } else {
+            self.manually_paused = false;
+            self.track += 1;
+            self.want = Some(Want {
+                track: self.track,
+                sound: sound.clone(),
+                active: true,
+            });
+        }
     }
 
     /// Takes what should play now and whether this window is the one being
@@ -158,6 +182,7 @@ impl Director {
             .as_ref()
             .is_some_and(|current| current.same_but_volume(sound));
         if new {
+            self.manually_paused = false;
             self.current = Some(sound.clone());
             let start = sound.looped || if first { self.first_window } else { focused };
             self.want = start.then(|| {
@@ -171,7 +196,8 @@ impl Director {
         }
         if let Some(want) = &mut self.want {
             want.sound.volume = sound.volume;
-            want.active = !sound.looped || !sound.pause_unfocused || focused;
+            want.active =
+                !self.manually_paused && (!sound.looped || !sound.pause_unfocused || focused);
         }
         self.want != before
     }
@@ -213,7 +239,7 @@ enum Phase {
     Playing {
         since: Instant,
     },
-    /// Fading down to pause a loop.
+    /// Fading down before pausing at the current position.
     Pausing {
         since: Instant,
         from: f32,
@@ -380,7 +406,7 @@ impl<O: Output> Engine<O> {
                 if !sound.looped && self.out.finished() {
                     return self.done();
                 }
-                if sound.looped && !want.active {
+                if !want.active {
                     self.phase = Phase::Pausing {
                         since: now,
                         from: self.level,
@@ -496,6 +522,7 @@ fn length(bytes: &Arc<[u8]>, kind: SoundKind, first: &MemoryDecoder) -> Option<D
 /// Plays through the computer's sound device, with the turn kept in a lock
 /// file in Feather's data folder.
 pub struct RodioOutput {
+    history: History,
     turn_path: Option<PathBuf>,
     turn: Option<File>,
     device: Option<rodio::MixerDeviceSink>,
@@ -507,6 +534,7 @@ pub struct RodioOutput {
 impl RodioOutput {
     pub fn new(data_dir: Option<&Path>) -> Self {
         Self {
+            history: History::default(),
             turn_path: data_dir.map(|dir| dir.join(TURN_FILE)),
             turn: None,
             device: None,
@@ -520,7 +548,7 @@ impl RodioOutput {
         if let (Some(player), Some((bytes, kind))) = (&self.player, &self.sound)
             && let Ok(next) = decoder(Cursor::new(bytes.clone()), bytes.len() as u64, *kind)
         {
-            player.append(next);
+            player.append(Metered::new(next, self.history.clone()));
         }
     }
 }
@@ -579,7 +607,8 @@ impl Output for RodioOutput {
         };
         let player = rodio::Player::connect_new(device.mixer());
         player.set_volume(0.0);
-        player.append(first);
+        self.history.store(0, Ordering::Relaxed);
+        player.append(Metered::new(first, self.history.clone()));
         self.player = Some(player);
         self.sound = Some((bytes, file.kind));
         self.looped = looped;
@@ -632,6 +661,9 @@ impl Output for RodioOutput {
 // ── The thread, and the window's handle on it ──────────────────────────────
 
 struct State {
+    ended: Option<u64>,
+    audible: bool,
+    gain: f32,
     want: Option<Want>,
     /// Goes up with every change to `want`.
     version: u64,
@@ -640,6 +672,8 @@ struct State {
 }
 
 struct Shared {
+    ctx: eframe::egui::Context,
+    history: History,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -658,6 +692,19 @@ fn run<O: Output>(shared: &Shared, mut engine: Engine<O>) {
         };
         let next = engine.tick(want.as_ref(), Instant::now());
         let mut state = shared.lock();
+        let ended = engine
+            .current
+            .as_ref()
+            .filter(|_| matches!(engine.phase, Phase::Done))
+            .map(|w| w.track);
+        let gain = engine.level * engine.current.as_ref().map_or(0.0, |w| w.sound.volume);
+        let audible = engine.heard() && gain > 0.0;
+        if state.ended != ended || state.audible != audible {
+            shared.ctx.request_repaint();
+        }
+        state.ended = ended;
+        state.audible = audible;
+        state.gain = gain;
         if state.version != seen {
             continue;
         }
@@ -711,7 +758,14 @@ fn first_window(dir: Option<&Path>) -> (bool, Option<File>) {
 }
 
 /// The window's theme sound player: one per window (so one per process).
+pub struct Control {
+    pub playing: bool,
+    pub audible: bool,
+    pub bars: [f32; 8],
+}
+
 pub struct Player {
+    ctx: eframe::egui::Context,
     director: Director,
     data_dir: Option<PathBuf>,
     shared: Option<Arc<Shared>>,
@@ -720,10 +774,11 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new() -> Self {
+    pub fn new(ctx: eframe::egui::Context) -> Self {
         let data_dir = crate::paths::data_dir();
         let (first, windows) = first_window(data_dir.as_deref());
         Self {
+            ctx,
             director: Director::new(first),
             data_dir,
             shared: None,
@@ -742,6 +797,38 @@ impl Player {
         }
     }
 
+    pub fn control(&self) -> Option<Control> {
+        self.director.current.as_ref()?;
+        let mut playing = self.director.want().is_some_and(|w| w.active);
+        let mut bars = [0.0; 8];
+        let mut audible = false;
+        if let Some(shared) = &self.shared {
+            let state = shared.lock();
+            if let Some(want) = self.director.want() {
+                playing &= state.ended != Some(want.track);
+            }
+            audible = state.audible && playing;
+            if audible {
+                bars = shared
+                    .history
+                    .load(Ordering::Relaxed)
+                    .to_be_bytes()
+                    .map(|level| (f32::from(level) / 255.0 * state.gain).sqrt());
+            }
+        }
+        Some(Control {
+            playing,
+            audible,
+            bars,
+        })
+    }
+
+    pub fn toggle(&mut self) {
+        let ended = self.shared.as_ref().and_then(|shared| shared.lock().ended);
+        self.director.toggle(ended);
+        self.send(self.director.want().cloned());
+    }
+
     fn send(&mut self, want: Option<Want>) {
         if let Some(shared) = &self.shared {
             let mut state = shared.lock();
@@ -757,8 +844,14 @@ impl Player {
         let Some(want) = want else {
             return;
         };
+        let output = RodioOutput::new(self.data_dir.as_deref());
         let shared = Arc::new(Shared {
+            ctx: self.ctx.clone(),
+            history: output.history.clone(),
             state: Mutex::new(State {
+                ended: None,
+                audible: false,
+                gain: 0.0,
                 want: Some(want),
                 version: 0,
                 alive: true,
@@ -766,7 +859,6 @@ impl Player {
             changed: Condvar::new(),
         });
         let theirs = shared.clone();
-        let output = RodioOutput::new(self.data_dir.as_deref());
         let started = std::thread::Builder::new()
             .name("feather-sound".to_owned())
             .spawn(move || run(&theirs, Engine::new(output)));
@@ -1055,6 +1147,36 @@ pub mod tests {
         assert_eq!(engine.out.starts, 1);
         // Nothing wanted: the thread can end.
         assert_eq!(engine.tick(None, ms(t, 5000)), Next::Exit);
+    }
+
+    #[test]
+    fn manual_pause_survives_refocus_and_resumes_a_one_shot_in_place() {
+        let turn = Arc::new(Mutex::new(None));
+        let mut engine = Engine::new(Fake::new(&turn));
+        let mut director = Director::new(true);
+        let song = resolved(Play::Once);
+        let t = Instant::now();
+        director.step(Some(&song), true);
+        engine.tick(director.want(), t);
+        engine.tick(director.want(), ms(t, 100));
+        engine.out.position = Duration::from_millis(100);
+        director.toggle(None);
+        director.step(Some(&song), false);
+        director.step(Some(&song), true);
+        assert!(!director.want().unwrap().active);
+        engine.tick(director.want(), ms(t, 110));
+        engine.tick(director.want(), ms(t, 1200));
+        assert!(engine.out.paused);
+        director.toggle(None);
+        engine.tick(director.want(), ms(t, 1500));
+        assert!(!engine.out.paused);
+        assert_eq!(engine.out.starts, 1);
+        assert_eq!(engine.out.position, Duration::from_millis(100));
+        engine.out.position = engine.out.length.unwrap();
+        engine.tick(director.want(), ms(t, 4000));
+        director.toggle(Some(director.want().unwrap().track));
+        engine.tick(director.want(), ms(t, 4010));
+        assert_eq!(engine.out.starts, 2);
     }
 
     #[test]

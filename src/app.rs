@@ -1333,7 +1333,7 @@ pub struct App {
     /// Draws a theme's background behind the panels.
     pub backdrop: crate::backdrop::Backdrop,
     /// Plays a theme's sound, if theme sounds are on.
-    sound: crate::sound::Player,
+    pub(crate) sound: crate::sound::Player,
     pub repo: Option<Repo>,
     pub toast: Option<Toast>,
     pub markdown: CommonMarkCache,
@@ -1379,7 +1379,7 @@ impl App {
             theme_import: None,
             themes,
             backdrop: crate::backdrop::Backdrop::new(),
-            sound: crate::sound::Player::new(),
+            sound: crate::sound::Player::new(cc.egui_ctx.clone()),
             repo: None,
             toast: None,
             markdown: CommonMarkCache::default(),

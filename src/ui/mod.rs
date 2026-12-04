@@ -60,6 +60,7 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         app.settings.sidebar_open,
         &app.settings.recent,
         &app.updater,
+        &mut app.sound,
         cmds,
     );
 

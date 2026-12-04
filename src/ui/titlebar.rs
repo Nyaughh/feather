@@ -71,13 +71,16 @@ pub fn show(
     sidebar_open: bool,
     recent: &[PathBuf],
     updater: &update::Updater,
+    sound: &mut crate::sound::Player,
     cmds: &mut Vec<Cmd>,
 ) {
     Panel::top("titlebar")
         .exact_size(TITLEBAR_HEIGHT)
         .frame(Frame::new().fill(theme::shell_fill()))
         .show_separator_line(false)
-        .show(ui, |ui| bar(ui, repo, sidebar_open, recent, updater, cmds));
+        .show(ui, |ui| {
+            bar(ui, repo, sidebar_open, recent, updater, sound, cmds)
+        });
 }
 
 fn bar(
@@ -86,6 +89,7 @@ fn bar(
     sidebar_open: bool,
     recent: &[PathBuf],
     updater: &update::Updater,
+    sound: &mut crate::sound::Player,
     cmds: &mut Vec<Cmd>,
 ) {
     let ctx = ui.ctx().clone();
@@ -173,6 +177,61 @@ fn bar(
         ui.painter()
             .circle_filled(slot.right_top() + vec2(-6.0, 6.0), 3.0, theme::accent());
         right -= 34.0;
+    }
+
+    if right - left >= 72.0
+        && let Some(control) = sound.control()
+    {
+        let slot = Rect::from_center_size(pos2(right - 31.0, mid), vec2(62.0, 26.0));
+        let label = if control.playing {
+            "Pause theme music"
+        } else {
+            "Play theme music"
+        };
+        let response = ui
+            .interact(slot, Id::unique("theme_playback"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(slot, 5.0, theme::overlay(22));
+        }
+        let x = slot.left() + 11.0;
+        let fg = theme::text_secondary();
+        if control.playing {
+            for dx in [-2.5, 2.5] {
+                ui.painter().rect_filled(
+                    Rect::from_center_size(pos2(x + dx, mid), vec2(2.0, 9.0)),
+                    0.5,
+                    fg,
+                );
+            }
+        } else {
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(x - 3.0, mid - 5.0),
+                    pos2(x + 5.0, mid),
+                    pos2(x - 3.0, mid + 5.0),
+                ],
+                fg,
+                Stroke::NONE,
+            ));
+        }
+        for (i, level) in control.bars.iter().enumerate() {
+            let center = pos2(slot.left() + 25.0 + i as f32 * 4.0, mid);
+            ui.painter().rect_filled(
+                Rect::from_center_size(center, vec2(2.0, 2.0 + level * 14.0)),
+                1.0,
+                theme::accent(),
+            );
+        }
+        if control.audible {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        }
+        if response.clicked() {
+            sound.toggle();
+        }
+        right = slot.left() - 4.0;
     }
 
     // Centre: what is open.
