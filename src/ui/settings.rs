@@ -201,7 +201,8 @@ fn body(
     row(
         ui,
         "Shell",
-        "The program new terminals run. Leave empty for the usual one.",
+        "The program new terminals run, and its arguments. Put an argument with spaces in \
+         double quotes. Leave empty for the usual one.",
         |ui| {
             egui::Frame::new()
                 .fill(theme::bg_input())

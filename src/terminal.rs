@@ -83,10 +83,9 @@ pub struct Terminal {
 
 /// The program a new terminal runs: the user's choice, or the usual shell.
 fn shell_command(custom: &str) -> CommandBuilder {
-    let custom = custom.trim();
-    if !custom.is_empty() {
-        let mut parts = custom.split_whitespace();
-        let mut cmd = CommandBuilder::new(parts.next().unwrap_or(custom));
+    let mut parts = split_command(custom).into_iter();
+    if let Some(program) = parts.next() {
+        let mut cmd = CommandBuilder::new(program);
         cmd.args(parts);
         return cmd;
     }
@@ -102,6 +101,40 @@ fn shell_command(custom: &str) -> CommandBuilder {
         cmd.arg("-l");
         cmd
     }
+}
+
+/// Splits the shell setting into the program and its arguments, at spaces
+/// outside double quotes: `claude "fix the tests"` is two parts, and a path
+/// with spaces can be quoted. Backslashes are taken as they are, so Windows
+/// paths need no escaping.
+fn split_command(line: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    // Whether `part` is a part even if empty, as `""` is.
+    let mut started = false;
+    let mut quoted = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if started {
+                    parts.push(std::mem::take(&mut part));
+                    started = false;
+                }
+            }
+            c => {
+                part.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        parts.push(part);
+    }
+    parts
 }
 
 impl Terminal {
@@ -482,6 +515,27 @@ mod removal_tests {
         // ...or to the new last one, if it was last.
         assert_eq!(active_after_removal(2, 2, 2), 1);
         assert_eq!(active_after_removal(0, 0, 0), 0);
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::split_command as split;
+
+    #[test]
+    fn the_shell_setting_splits_outside_quotes() {
+        assert!(split("   ").is_empty());
+        assert_eq!(split(" bash  -l "), ["bash", "-l"]);
+        assert_eq!(
+            split(r#"claude "fix the  tests""#),
+            ["claude", "fix the  tests"]
+        );
+        assert_eq!(
+            split(r#""C:\Program Files\Git\bin\bash.exe" --login"#),
+            [r"C:\Program Files\Git\bin\bash.exe", "--login"]
+        );
+        assert_eq!(split(r#"echo "" x"#), ["echo", "", "x"]);
+        assert_eq!(split(r#"say a"b c"d"#), ["say", "ab cd"]);
     }
 }
 
