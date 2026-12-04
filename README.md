@@ -56,6 +56,37 @@ Feather is written in Rust with [egui](https://github.com/emilk/egui). It ships 
 single native binary, only repaints when something changes, and does all disk and
 git work off the UI thread.
 
+## Run a terminal on launch
+
+In **Settings > Terminal**, turn on **Run a terminal when Feather starts** and
+enter a program such as `claude` or `codex`. Install the program first. Choose
+the opened project or pick a fixed working folder. If Feather would otherwise
+open its home screen, it opens that fixed folder as the project. The startup
+panel opens on the right by default. Its position is separate from the dock
+you use for manual terminals.
+
+Use a program name on PATH or an absolute executable path, followed by optional
+arguments. Double quotes group whitespace, `""` passes an empty argument, and
+backslashes are literal. For example, `codex "explain the tests"` passes one
+argument. The working folder goes in the folder picker. Feather passes the
+arguments directly, so shell variables, pipelines and redirects stay literal.
+The command field does not support literal double quotes. On Windows, select a
+native `.exe`. For a tool installed as a script, specify its installed
+interpreter and the absolute script path as separate arguments.
+
+Feather uses your local profile's `settings.json` and starts the program in
+its interactive terminal when Feather is running as an ordinary user. Claude Code and
+Codex handle their own trust and approval prompts. Feather excludes relative
+PATH entries, the launch directory, and directories inside the project,
+working folder or their Git checkouts from automatic program lookup. Project
+files, themes and window state cannot enable the command.
+
+A cold launch can reopen the last project and start one terminal. New windows,
+opening another folder, changing settings and restarting for an update do not
+run it again. If the command or folder is unavailable, Feather shows an error.
+Correct the setting and relaunch Feather to try again. The switch is off by
+default.
+
 ## Install
 
 **macOS** - paste this into Terminal:

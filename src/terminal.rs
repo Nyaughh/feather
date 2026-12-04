@@ -117,7 +117,7 @@ fn shell_command(custom: &str) -> CommandBuilder {
 /// outside double quotes: `claude "fix the tests"` is two parts, and a path
 /// with spaces can be quoted. Backslashes are taken as they are, so Windows
 /// paths need no escaping.
-fn split_command(line: &str) -> Vec<String> {
+pub(crate) fn split_command(line: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut part = String::new();
     // Whether `part` is a part even if empty, as `""` is.
@@ -150,6 +150,14 @@ fn split_command(line: &str) -> Vec<String> {
 impl Terminal {
     /// Starts a shell in `cwd`. `shell` overrides the default program.
     pub fn spawn(cwd: &Path, shell: &str, ctx: &egui::Context) -> Result<Self, String> {
+        Self::spawn_command(cwd, shell_command(shell), ctx)
+    }
+
+    pub fn spawn_command(
+        cwd: &Path,
+        mut cmd: CommandBuilder,
+        ctx: &egui::Context,
+    ) -> Result<Self, String> {
         let (rows, cols) = (24, 80);
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -160,7 +168,6 @@ impl Terminal {
             })
             .map_err(|e| format!("Could not open a terminal: {e}"))?;
 
-        let mut cmd = shell_command(shell);
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
@@ -176,6 +183,9 @@ impl Terminal {
             })
             .unwrap_or_else(|| "shell".to_owned());
 
+        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
         let mut child = pair
             .slave
             .spawn_command(cmd)
@@ -184,8 +194,6 @@ impl Terminal {
         drop(pair.slave);
 
         let killer = child.clone_killer();
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
 
         let (tx, messages) = mpsc::channel();
         {
@@ -384,6 +392,7 @@ impl Group {
 #[derive(Default)]
 pub struct Terminals {
     pub tabs: Vec<Group>,
+    pub startup_dock: Option<crate::settings::TerminalDock>,
     pub active: usize,
     pub open: bool,
     /// Whether a terminal had the keyboard on the last frame.
@@ -396,13 +405,17 @@ impl Terminals {
     /// Opens a new terminal tab and shows the panel.
     pub fn add(&mut self, cwd: &Path, shell: &str, ctx: &egui::Context) -> Result<(), String> {
         let terminal = Terminal::spawn(cwd, shell, ctx)?;
+        self.add_tab(terminal);
+        Ok(())
+    }
+
+    pub fn add_tab(&mut self, terminal: Terminal) {
         self.tabs.push(Group {
             panes: vec![terminal],
             active: 0,
         });
         self.active = self.tabs.len() - 1;
         self.open = true;
-        Ok(())
     }
 
     /// Starts another terminal beside the active one, in the same tab.
@@ -424,6 +437,7 @@ impl Terminals {
             self.active = active_after_removal(self.active, index, self.tabs.len());
         }
         if self.tabs.is_empty() {
+            self.startup_dock = None;
             self.open = false;
         }
     }

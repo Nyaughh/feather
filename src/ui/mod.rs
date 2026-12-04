@@ -70,10 +70,13 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     match &mut app.repo {
         None => welcome(ui, &app.settings, cmds),
         Some(repo) => {
+            let dock = repo
+                .terminals
+                .startup_dock
+                .unwrap_or(app.settings.terminal_dock);
             let sidebar_open = app.settings.sidebar_open;
             if sidebar_open {
-                let right_dock =
-                    repo.terminals.open && app.settings.terminal_dock == TerminalDock::Right;
+                let right_dock = repo.terminals.open && dock == TerminalDock::Right;
                 Panel::left("sidebar")
                     .resizable(true)
                     .default_size(264.0)
@@ -86,7 +89,6 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             // The terminal goes under the content, or beside it on the right.
             // Each position remembers its own size.
             if repo.terminals.open {
-                let dock = app.settings.terminal_dock;
                 let panel = match dock {
                     TerminalDock::Bottom => Panel::bottom("terminal_panel")
                         .default_size(260.0)

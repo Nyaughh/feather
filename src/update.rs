@@ -243,7 +243,7 @@ impl Updater {
         // `--wait` runs the new copy in a window of its own, instead of handing
         // the path to this one as it closes.
         std::process::Command::new(exe)
-            .arg("--wait")
+            .args(["--wait", "--restore"])
             .args(std::env::args_os().skip(1))
             .spawn()
             .map(drop)

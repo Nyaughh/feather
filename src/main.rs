@@ -19,6 +19,7 @@ mod safe_fs;
 mod settings;
 mod shell_command;
 mod sound;
+mod startup_terminal;
 mod store;
 mod terminal;
 mod theme;
@@ -77,6 +78,9 @@ fn main() -> eframe::Result {
         // prompt back (debug builds stay put, to keep their logs in view).
         if cfg!(not(debug_assertions)) && from_shell {
             let mut args: Vec<OsString> = vec!["--wait".into()];
+            if options.restoring {
+                args.push("--restore".into());
+            }
             if options.window == WindowChoice::New {
                 args.push("--new-window".into());
             }
@@ -92,7 +96,11 @@ fn main() -> eframe::Result {
             }
         }
     }
+    let first = store::join_session();
+    let user_launch =
+        first && error.is_none() && options.window != WindowChoice::New && !options.restoring;
     run(app::Startup {
+        user_launch,
         // A path that couldn't be opened shouldn't turn into the last
         // repository either: open empty, with the reason showing.
         new_window: options.window == WindowChoice::New || error.is_some(),

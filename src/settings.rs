@@ -144,6 +144,12 @@ pub struct Settings {
     pub shell: String,
     /// Where the terminal panel sits.
     pub terminal_dock: TerminalDock,
+    // Separate profile keys let concurrent windows merge each change independently.
+    pub startup_terminal_enabled: bool,
+    pub startup_terminal_command: String,
+    /// None uses the open project.
+    pub startup_terminal_folder: Option<PathBuf>,
+    pub startup_terminal_dock: TerminalDock,
 
     /// Fetch from the remote every few minutes, so new branches and commits
     /// show up without asking.
@@ -189,6 +195,10 @@ impl Default for Settings {
             auto_save: false,
             shell: String::new(),
             terminal_dock: TerminalDock::Bottom,
+            startup_terminal_enabled: false,
+            startup_terminal_command: String::new(),
+            startup_terminal_folder: None,
+            startup_terminal_dock: TerminalDock::Right,
             auto_fetch: true,
             blame: true,
             nested_repos: true,

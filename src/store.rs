@@ -236,6 +236,10 @@ impl Store {
             Ok(None) => Legacy::Nothing,
             Ok(Some(text)) => match parse_legacy(&text) {
                 Some(Some(mut settings)) => {
+                    settings.startup_terminal_enabled = false;
+                    settings.startup_terminal_command.clear();
+                    settings.startup_terminal_folder = None;
+                    settings.startup_terminal_dock = crate::settings::TerminalDock::Right;
                     prepare(&mut settings);
                     Legacy::Found(settings)
                 }
@@ -323,6 +327,47 @@ fn parse_legacy(text: &str) -> Option<Option<Settings>> {
 
 /// The file's text, or `None` if there is no file.
 fn read_text(path: &Path) -> io::Result<Option<String>> {
+    // A profile link must never import a startup command from a project.
+    if path.file_name() == Some(FILE_NAME.as_ref()) {
+        use crate::safe_fs::{OpenError, open_inside};
+        use std::io::Read;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let (root, relative) = match (dir.parent(), dir.file_name()) {
+            (Some(parent), Some(name)) => (parent, Path::new(name).join(FILE_NAME)),
+            _ => (dir, PathBuf::from(FILE_NAME)),
+        };
+        let (mut file, trusted) = match open_inside(root, &relative) {
+            Ok((file, _)) => {
+                #[cfg(windows)]
+                let links = winapi_util::file::information(&file)?.number_of_links();
+                #[cfg(unix)]
+                let links = std::os::unix::fs::MetadataExt::nlink(&file.metadata()?);
+                (file, links == 1)
+            }
+            Err(OpenError::Link(_)) => {
+                let target = path.canonicalize()?;
+                let file = open_inside(
+                    target.parent().ok_or(ErrorKind::InvalidData)?,
+                    Path::new(target.file_name().ok_or(ErrorKind::InvalidData)?),
+                )
+                .map_err(|e| io::Error::other(e.to_string()))?
+                .0;
+                (file, false)
+            }
+            Err(OpenError::Missing) => return Ok(None),
+            Err(error) => return Err(io::Error::other(error.to_string())),
+        };
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        if !trusted {
+            // Preserve linked layout/appearance settings without importing any
+            // launch preferences, even after an unrelated edit replaces the link.
+            let mut value: Map<String, Value> = serde_json::from_str(&text)?;
+            value.retain(|k, _| !k.starts_with("startup_terminal_"));
+            text = serde_json::to_string(&value)?;
+        }
+        return Ok(Some(text));
+    }
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -376,6 +421,7 @@ fn decode(text: &str, fallback: &Settings) -> Option<(Map<String, Value>, Settin
         Err(_) => {
             // Take what can be read, one setting at a time.
             let mut map = to_map(fallback)?;
+            let mut malformed_startup = false;
             for (key, value) in &raw {
                 if !map.contains_key(key) {
                     continue;
@@ -384,7 +430,12 @@ fn decode(text: &str, fallback: &Settings) -> Option<(Map<String, Value>, Settin
                 trial.insert(key.clone(), value.clone());
                 if serde_json::from_value::<Settings>(Value::Object(trial.clone())).is_ok() {
                     map = trial;
+                } else if key.starts_with("startup_terminal_") {
+                    malformed_startup = true;
                 }
+            }
+            if malformed_startup {
+                map.insert("startup_terminal_enabled".into(), Value::Bool(false));
             }
             serde_json::from_value(Value::Object(map)).ok()?
         }
@@ -433,6 +484,41 @@ fn merge(
     merged.terminal_dock = local.terminal_dock;
     debug_assert_eq!(WINDOW_KEYS.len(), 3, "keep the fields above in step");
     Some((text, merged))
+}
+
+/// Each window holds a shared lock until exit. Only the first can briefly
+/// take it exclusively, even when the original window has since closed.
+pub fn join_session() -> bool {
+    static HELD: OnceLock<File> = OnceLock::new();
+    let Some(dir) = crate::paths::data_dir() else {
+        return false;
+    };
+    let Some((file, first)) = session_lock(&dir) else {
+        return false;
+    };
+    HELD.set(file).is_ok() && first
+}
+
+fn session_lock(dir: &Path) -> Option<(File, bool)> {
+    // Serialize the transition from exclusive to shared with other joiners.
+    let _guard = lock(&dir.join(FILE_NAME))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("session.lock"))
+        .ok()?;
+    let first = match file.try_lock() {
+        Ok(()) => {
+            file.unlock().ok()?;
+            true
+        }
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(_)) => return None,
+    };
+    file.lock_shared().ok()?;
+    Some((file, first))
 }
 
 /// eframe keeps the window's size and place, and egui's own state, in one
@@ -666,6 +752,48 @@ mod tests {
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn session_ends_only_after_the_last_window() {
+        let dir = crate::safe_fs::tests::temp_dir("session-lock");
+        let (first, fresh) = session_lock(&dir).unwrap();
+        assert!(fresh);
+        let (second, fresh) = session_lock(&dir).unwrap();
+        assert!(!fresh);
+        drop(first);
+        let (third, fresh) = session_lock(&dir).unwrap();
+        assert!(!fresh);
+        drop((second, third));
+        let (next, fresh) = session_lock(&dir).unwrap();
+        assert!(fresh);
+        drop(next);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn linked_preferences_and_legacy_state_cannot_enable_startup() {
+        let path = temp_file("linked-startup");
+        let prefs = Settings {
+            sidebar_open: false,
+            startup_terminal_enabled: true,
+            startup_terminal_command: "whoami".into(),
+            ..Default::default()
+        };
+        let source = path.with_file_name("shared.json");
+        fs::write(&source, serde_json::to_vec(&prefs).unwrap()).unwrap();
+        fs::hard_link(&source, &path).unwrap();
+        let (_, read) = open(&path);
+        assert!(!read.sidebar_open);
+        assert!(!read.startup_terminal_enabled);
+        assert!(read.startup_terminal_command.is_empty());
+        fs::remove_file(&path).unwrap();
+        write_legacy(&legacy_of(&path), &prefs);
+        let (_, read) = open(&path);
+        assert!(!read.sidebar_open);
+        assert!(!read.startup_terminal_enabled);
+        assert!(read.startup_terminal_command.is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     /// A settings file in a fresh temporary folder.

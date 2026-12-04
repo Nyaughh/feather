@@ -28,6 +28,7 @@ ron = "0.12"
 resvg = { version = "0.45", default-features = false, features = ["text"] }
 sha2 = "0.11"
 self-replace = "1"
+same-file = "1"
 portable-pty = "0.9"
 vt100 = "0.18"
 url = "2"
@@ -47,6 +48,8 @@ tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_Security"] }
 winit = { version = "0.30", default-features = false }
 
 [target.'cfg(windows)'.build-dependencies]
@@ -70,3 +73,6 @@ strip = true
 # vendor/egui_commonmark_backend/src/elements.rs ("Feather:").
 [patch.crates-io]
 egui_commonmark_backend = { path = "vendor/egui_commonmark_backend" }
+# portable-pty 0.9.0 with two changes in cmdbuilder.rs: pass an explicit cwd
+# to the OS even if it disappears, and use absolute Windows programs verbatim.
+portable-pty = { path = "vendor/portable-pty" }

@@ -32,6 +32,8 @@ const AUTO_SAVE_SECONDS: f64 = 1.0;
 /// afterwards, so drawing code only ever needs shared access to state.
 pub enum Cmd {
     PickRepo,
+    PickStartupFolder,
+    SetStartupFolder(PathBuf),
     /// Ask for a file to open.
     PickFile,
     /// Open a file chosen in the picker: here if it is in this window's
@@ -1316,6 +1318,7 @@ pub struct Startup {
     /// Asked for as a new, empty window (`feather --new-window` with no path),
     /// so the last repository isn't reopened.
     pub new_window: bool,
+    pub user_launch: bool,
     /// Why the path on the command line couldn't be opened, to show.
     pub error: Option<String>,
     /// This window looks after eframe's saved state (`app.ron`); see
@@ -1415,7 +1418,39 @@ impl App {
                 }
             }
         }
+        if startup.user_launch
+            && app.settings.startup_terminal_enabled
+            && let Err(error) = app.start_terminal(&cc.egui_ctx)
+        {
+            app.toast = Some(Toast::error(format!("Startup terminal: {error}"), 0.0));
+        }
         app
+    }
+
+    fn start_terminal(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let prefs = &self.settings;
+        let project = self.repo.as_ref().map(|repo| repo.root.as_path());
+        let cwd = prefs
+            .startup_terminal_folder
+            .as_deref()
+            .or(project)
+            .ok_or("Open a project or choose a startup folder in Settings.")?;
+        let (command, cwd) =
+            crate::startup_terminal::prepare(&prefs.startup_terminal_command, cwd, project)?;
+        let dock = prefs.startup_terminal_dock;
+        let terminal = crate::terminal::Terminal::spawn_command(&cwd, command, ctx)?;
+        let repo = if let Some(repo) = &mut self.repo {
+            repo
+        } else {
+            self.open_repo(&cwd, ctx);
+            self.repo
+                .as_mut()
+                .expect("open_repo installs the repository")
+        };
+        repo.terminals.add_tab(terminal);
+        repo.terminals.startup_dock = Some(dock);
+        repo.terminals.grab_focus = true;
+        Ok(())
     }
 
     fn open_repo(&mut self, path: &Path, ctx: &egui::Context) {
@@ -1519,6 +1554,11 @@ impl App {
         std::thread::spawn(move || {
             let mut dialog = rfd::AsyncFileDialog::new();
             let picked = match picking {
+                Picking::StartupFolder => pollster::block_on(
+                    dialog
+                        .set_title("Choose startup terminal folder")
+                        .pick_folder(),
+                ),
                 Picking::Folder => {
                     dialog = dialog.set_title("Open folder");
                     if let Some(dir) = root.as_deref().and_then(Path::parent) {
@@ -1565,6 +1605,7 @@ impl App {
                     self.dialog = None;
                     if let Some(path) = picked {
                         cmds.push(match picking {
+                            Picking::StartupFolder => Cmd::SetStartupFolder(path),
                             Picking::Folder => Cmd::OpenRepo(path),
                             Picking::File => Cmd::OpenPickedFile(path),
                         });
@@ -1808,6 +1849,8 @@ impl App {
     fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         match (cmd, &mut self.repo) {
+            (Cmd::PickStartupFolder, _) => self.pick(Picking::StartupFolder, ctx),
+            (Cmd::SetStartupFolder(path), _) => self.settings.startup_terminal_folder = Some(path),
             (Cmd::PickRepo, _) => self.pick(Picking::Folder, ctx),
             (Cmd::PickFile, _) => self.pick(Picking::File, ctx),
             (Cmd::NewWindow, _) => {
@@ -1973,6 +2016,7 @@ impl App {
             (Cmd::DockTerminal(dock), _) => {
                 self.settings.terminal_dock = dock;
                 if let Some(repo) = &mut self.repo {
+                    repo.terminals.startup_dock = None;
                     repo.terminals.grab_focus = repo.terminals.open;
                 }
             }
@@ -2144,6 +2188,7 @@ impl eframe::App for App {
 /// Which picker is open.
 #[derive(Clone, Copy)]
 enum Picking {
+    StartupFolder,
     Folder,
     File,
 }

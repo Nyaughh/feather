@@ -38,6 +38,8 @@ pub struct Options {
     pub window: WindowChoice,
     /// Run the window in this process rather than in the background.
     pub wait: bool,
+    /// Internal update restart: restore the window without running startup actions.
+    pub restoring: bool,
     /// Run as the `feather` shell command (the Windows launcher says so with
     /// a hidden `--from-shell`), even with no terminal in sight.
     pub from_shell: bool,
@@ -77,6 +79,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, String
                 "-n" | "--new-window" => options.window = WindowChoice::New,
                 "-r" | "--reuse-window" => options.window = WindowChoice::Reuse,
                 "-w" | "--wait" => options.wait = true,
+                "--restore" => options.restoring = true,
                 "--from-shell" => options.from_shell = true,
                 // Older macOS adds a process serial number when Finder starts an app.
                 t if t.starts_with("-psn_") => {}

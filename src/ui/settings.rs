@@ -230,6 +230,64 @@ fn body(
         },
     );
 
+    row(
+        ui,
+        "Run a terminal when Feather starts",
+        "Open one interactive terminal on launch.",
+        |ui| {
+            toggle(
+                ui,
+                "startup_terminal_enabled",
+                &mut settings.startup_terminal_enabled,
+            );
+        },
+    );
+    if settings.startup_terminal_enabled {
+        row(
+            ui,
+            "Startup command",
+            "Program and arguments. Use double quotes around spaces.",
+            |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut settings.startup_terminal_command)
+                        .hint_text("claude")
+                        .desired_width(170.0),
+                );
+            },
+        );
+        let folder = settings
+            .startup_terminal_folder
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "Opened project".to_owned());
+        row(ui, "Working folder", &folder, |ui| {
+            if button(ui, ButtonKind::Secondary, "Choose...", None, true).clicked() {
+                cmds.push(Cmd::PickStartupFolder);
+            }
+            if settings.startup_terminal_folder.is_some()
+                && button(ui, ButtonKind::Secondary, "Use project", None, true).clicked()
+            {
+                settings.startup_terminal_folder = None;
+            }
+        });
+        row(
+            ui,
+            "Startup panel position",
+            "Where the startup terminal opens.",
+            |ui| {
+                use crate::settings::TerminalDock::{Bottom, Right};
+                if let Some(i) = segmented(
+                    ui,
+                    Id::unique("startup_dock"),
+                    &["Right", "Bottom"],
+                    usize::from(settings.startup_terminal_dock == Bottom),
+                ) {
+                    settings.startup_terminal_dock = [Right, Bottom][i];
+                }
+            },
+        );
+    }
+
     section(ui, "Git");
     row(
         ui,
@@ -958,6 +1016,7 @@ mod tests {
                 new_window: true,
                 error: None,
                 owns_window_state: false,
+                user_launch: false,
             },
         );
         // No network from a test.
@@ -1005,6 +1064,7 @@ mod tests {
                 new_window: true,
                 error: None,
                 owns_window_state: false,
+                user_launch: false,
             },
         );
         app.settings.auto_update = false;
