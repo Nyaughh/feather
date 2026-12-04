@@ -710,7 +710,8 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
     if let Some(table) = table(&root, "sound")? {
         let mut section = Section::new("sound", table, &SOUND_KEYS, &mut warnings);
         let file = section.text("file")?.ok_or_else(|| {
-            "`[sound] file` is missing. Name a sound in the theme's folder, like              file = \"water.ogg\", or remove the [sound] section."
+            "`[sound] file` is missing. Name a sound in the theme's folder, like \
+             file = \"water.ogg\", or remove the [sound] section."
                 .to_owned()
         })?;
         let play = section
@@ -730,7 +731,8 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
         let pause_unfocused = section.flag("pause_unfocused")?;
         if play == Play::Once && pause_unfocused.is_some() {
             section.warnings.push(format!(
-                "{} is ignored: a sound played once always plays to its end. It applies to                  play = \"loop\".",
+                "{} is ignored: a sound played once always plays to its end. It applies to \
+                 play = \"loop\".",
                 place("sound", "pause_unfocused")
             ));
         }
@@ -821,7 +823,8 @@ fn relative_name<'a>(
             Component::CurDir => {}
             _ => {
                 return Err(format!(
-                    "{shown}: give the name of a file in the theme's folder, like                      \"{example}\". Paths can't start at the drive or go up with \"..\"."
+                    "{shown}: give the name of a file in the theme's folder, like \
+                     \"{example}\". Paths can't start at the drive or go up with \"..\"."
                 ));
             }
         }
@@ -834,7 +837,8 @@ fn relative_name<'a>(
     }
     if depth > MAX_PICTURE_DEPTH {
         return Err(format!(
-            "{shown}: {plural} go in the theme's folder or in one folder inside it, like              \"{nested}\"."
+            "{shown}: {plural} go in the theme's folder or in one folder inside it, like \
+             \"{nested}\"."
         ));
     }
     Ok((dir, relative))
@@ -936,7 +940,8 @@ fn sound_file(dir: Option<&Path>, name: &str) -> Result<SoundFile, String> {
         "flac" => SoundKind::Flac,
         _ => {
             return Err(format!(
-                "{shown} isn't a kind of sound Feather can play. Use Ogg Vorbis (.ogg), WAV,                  MP3 or FLAC."
+                "{shown} isn't a kind of sound Feather can play. Use Ogg Vorbis (.ogg), WAV, \
+                 MP3 or FLAC."
             ));
         }
     };
@@ -1707,6 +1712,8 @@ mod tests {
             )
             .unwrap();
             assert!(parsed.theme.sound.is_none(), "{file}");
+            // Messages read as one sentence, without gaps from line breaks.
+            assert!(!parsed.broken[0].contains("  "), "{:?}", parsed.broken);
             assert!(
                 parsed.broken[0].contains(expected),
                 "{file}: {:?}",

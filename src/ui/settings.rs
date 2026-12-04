@@ -483,17 +483,23 @@ fn sound_rows(ui: &mut Ui, settings: &mut Settings, library: &Library) {
     if !settings.theme_sounds {
         return;
     }
-    row(ui, "Sound volume", "", |ui| {
-        let steps = (settings.sound_volume / VOLUME_STEP).round() as i32;
-        let label = format!("{}%", steps * 10);
-        if let Some(step) = stepper(ui, "sound_volume", &label, steps > 0, steps < 10) {
-            settings.sound_volume = ((steps + step) as f32 * VOLUME_STEP).clamp(0.0, 1.0);
-        }
-    });
+    row(
+        ui,
+        "Sound volume",
+        "How loud, on top of the theme's own volume.",
+        |ui| {
+            let steps = (settings.sound_volume / VOLUME_STEP).round() as i32;
+            let label = format!("{}%", steps * 10);
+            if let Some(step) = stepper(ui, "sound_volume", &label, steps > 0, steps < 10) {
+                settings.sound_volume = ((steps + step) as f32 * VOLUME_STEP).clamp(0.0, 1.0);
+            }
+        },
+    );
     row(
         ui,
         "Play sound",
-        "Once plays it through when Feather starts or you pick the theme. Loop repeats it          while Feather is the window you're using.",
+        "Theme does as the theme says. Once plays it through when Feather starts or you \
+         pick the theme; Loop repeats it.",
         |ui| {
             let choices = [SoundPlay::Theme, SoundPlay::Once, SoundPlay::Loop];
             let selected = choices
@@ -503,7 +509,7 @@ fn sound_rows(ui: &mut Ui, settings: &mut Settings, library: &Library) {
             if let Some(i) = segmented(
                 ui,
                 Id::unique("sound_play"),
-                &["Theme's", "Once", "Loop"],
+                &["Theme", "Once", "Loop"],
                 selected,
             ) {
                 settings.sound_play = choices[i];
@@ -901,6 +907,55 @@ fn theme_problems(ui: &mut Ui, themes: &Themes<'_>) {
 #[cfg(test)]
 mod tests {
     use super::button_row;
+
+    /// Settings > Appearance as the real app draws it, without a window,
+    /// with theme sounds off and on, saved as PNGs to look at. Ignored by
+    /// default; it only runs with `FEATHER_DATA_DIR` set to a scratch folder,
+    /// so it never reads or writes the real settings:
+    /// `FEATHER_DATA_DIR=... FEATHER_SNAPSHOT_DIR=... cargo test
+    /// settings_with_theme_sounds -- --ignored`.
+    #[test]
+    #[ignore]
+    fn settings_with_theme_sounds_render() {
+        use eframe::App as _;
+        use eframe::egui::{Color32, Rect, pos2};
+        assert!(
+            std::env::var_os(crate::paths::DATA_DIR_VAR).is_some(),
+            "set FEATHER_DATA_DIR to a scratch folder"
+        );
+        let ctx = eframe::egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = crate::app::App::new(
+            &cc,
+            crate::app::Startup {
+                target: None,
+                new_window: true,
+                error: None,
+                owns_window_state: false,
+            },
+        );
+        // No network from a test.
+        app.settings.auto_update = false;
+        app.settings_open = true;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut renderer = crate::offscreen::Renderer::default();
+        let (w, h) = (760usize, 1000usize);
+        for (on, name) in [(false, "off"), (true, "on")] {
+            app.settings.theme_sounds = on;
+            let mut shot = None;
+            // A few frames: text is laid out, then the dialog settles.
+            for _ in 0..4 {
+                shot = Some(renderer.frame(&ctx, w, h, Color32::BLACK, |ui| {
+                    app.ui(ui, &mut frame);
+                }));
+            }
+            let shot = shot.unwrap();
+            shot.snapshot(&format!("theme-sounds-settings-{name}"));
+            // Something was drawn where the dialog is.
+            let middle = shot.average(Rect::from_min_max(pos2(200.0, 200.0), pos2(560.0, 800.0)));
+            assert_ne!(middle, Color32::BLACK);
+        }
+    }
 
     #[test]
     fn theme_buttons_share_the_grids_width() {
