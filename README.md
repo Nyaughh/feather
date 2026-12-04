@@ -6,7 +6,7 @@ changed and commit it.
 
 **[feather.lh3k.dev](https://feather.lh3k.dev)** · **[Download](https://github.com/Nyaughh/feather/releases/latest)** for Windows, macOS and Linux
 
-![Feather with a Rust file open and Claude Code running in the terminal on the right](site/shots/agent.webp)
+![Feather with src/terminal.rs open and Codex explaining its diff in the right-hand terminal](site/shots/agent.webp)
 
 - **Editor**: syntax-highlighted source you can type in and save, rendered
   Markdown with a switch to the source, and image/SVG previews.
