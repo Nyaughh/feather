@@ -4,6 +4,10 @@
 //! Each terminal has a thread reading the shell's output and one waiting for
 //! it to exit; both hand their news to the UI through a channel.
 
+mod history;
+use history::History;
+pub(crate) use history::browser_url;
+
 use eframe::egui;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
@@ -28,9 +32,15 @@ enum Message {
 #[derive(Default)]
 struct Replies {
     pending: Vec<u8>,
+    /// Stable row numbers even after older rows fall out of the buffer.
+    discarded: [usize; 2],
 }
 
 impl vt100::Callbacks for Replies {
+    fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate: bool) {
+        self.discarded[usize::from(alternate)] += 1;
+    }
+
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -61,8 +71,8 @@ impl vt100::Callbacks for Replies {
     }
 }
 
-/// A cell position on the visible screen: (row, column).
-pub type Cell = (u16, u16);
+/// A cell in terminal history, independent of the viewport.
+pub type Cell = (usize, u16);
 
 pub struct Terminal {
     /// Stays the same for as long as the terminal runs, so the keyboard focus
@@ -229,7 +239,15 @@ impl Terminal {
         while let Ok(message) = self.messages.try_recv() {
             match message {
                 Message::Output(bytes) => {
+                    let alternate = self.screen().alternate_screen();
                     self.parser.process(&bytes);
+                    if alternate != self.screen().alternate_screen()
+                        || self
+                            .selection
+                            .is_some_and(|(a, b)| a.max(b).0 < self.first_row())
+                    {
+                        self.selection = None;
+                    }
                     // Answer anything the program asked while printing that.
                     let replies = std::mem::take(&mut self.parser.callbacks_mut().pending);
                     if !replies.is_empty() {
@@ -286,13 +304,40 @@ impl Terminal {
         screen.set_scrollback((current + lines).max(0) as usize);
     }
 
-    pub fn selected_text(&self) -> Option<String> {
+    fn first_row(&self) -> usize {
+        self.parser.callbacks().discarded[usize::from(self.screen().alternate_screen())]
+    }
+
+    pub fn viewport_top(&self) -> usize {
+        self.first_row() + self.screen().scrollback_len() - self.screen().scrollback()
+    }
+
+    fn history(&mut self) -> History<'_> {
+        let first = self.first_row();
+        History::new(self.parser.screen_mut(), first)
+    }
+
+    pub fn all_text(&mut self) -> String {
+        self.history().all_text()
+    }
+
+    pub fn link_at(&mut self, cell: Cell) -> Option<String> {
+        self.history().link_at(cell)
+    }
+
+    pub fn selected_text(&mut self) -> Option<String> {
         let (a, b) = self.selection?;
-        let (start, end) = if a <= b { (a, b) } else { (b, a) };
-        let text = self
-            .screen()
-            .contents_between(start.0, start.1, end.0, end.1 + 1);
-        (!text.trim().is_empty()).then_some(text)
+        Some(self.history().text(a, b))
+    }
+
+    pub fn copy_selection(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.selected_text() {
+            ctx.copy_text(text);
+            self.selection = None;
+        } else if !cfg!(target_os = "macos") {
+            // The copy event comes from Ctrl+C here. macOS uses Cmd+C.
+            self.send(&[0x03]);
+        }
     }
 }
 
@@ -600,6 +645,7 @@ mod tests {
             .contains(&here)));
 
         // Selecting text on that row reads it back.
+        let row = terminal.viewport_top() + usize::from(row);
         terminal.selection = Some(((row, col), (row, col + 6)));
         assert_eq!(terminal.selected_text().as_deref(), Some("feather"));
 

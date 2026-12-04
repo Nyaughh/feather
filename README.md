@@ -18,7 +18,11 @@ changed and commit it.
   a shell, the dev server or an agent such as Claude Code or Codex (the Shell
   setting can start one directly, e.g. `claude "fix the tests"`). Split a tab
   to run shells side by side, and dock the panel at the bottom or on the right
-  from its `...` menu.
+  from its `...` menu. Drag to select output and keep dragging past the top
+  or bottom edge, or use the wheel, to select across screens. Copy with
+  Ctrl+C (Cmd+C on macOS), or choose **Copy all output** from `...` to copy
+  the active pane's retained history and screen. Click an HTTP(S) URL or
+  `localhost:port/path` to open or copy the link.
 - **Git**: staged and unstaged changes, per-file diffs, stage / unstage / discard,
   commit, amend and undo the last commit, stash, and pull / push / fetch. Recent
   history with a branch graph; click a commit to see what it changed.

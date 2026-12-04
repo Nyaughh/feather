@@ -30,6 +30,7 @@ sha2 = "0.11"
 self-replace = "1"
 portable-pty = "0.9"
 vt100 = "0.18"
+url = "2"
 # Theme sounds: playback and the four kinds of file a theme can use, nothing
 # else (no recording, no MP4/AAC, no dither noise).
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis", "wav", "mp3", "flac"] }

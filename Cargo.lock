@@ -1042,6 +1042,7 @@ dependencies = [
  "toml",
  "two-face",
  "ureq",
+ "url",
  "vt100",
  "winit",
  "winresource",

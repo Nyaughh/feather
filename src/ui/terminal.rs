@@ -13,7 +13,7 @@ use super::widgets::{
 };
 use crate::app::{Cmd, Repo, focus_pane_shortcut, split_shortcut};
 use crate::settings::TerminalDock;
-use crate::terminal::{Cell, Terminal, Terminals, key_bytes};
+use crate::terminal::{Cell, Terminal, Terminals, browser_url, key_bytes};
 use crate::theme::{self, icon, syntax};
 use crate::themes::mix;
 
@@ -182,7 +182,7 @@ fn pane_header(
     }
 }
 
-fn tabs(ui: &mut Ui, repo: &Repo, dock: TerminalDock, cmds: &mut Vec<Cmd>) {
+fn tabs(ui: &mut Ui, repo: &mut Repo, dock: TerminalDock, cmds: &mut Vec<Cmd>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TABS_HEIGHT), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
@@ -335,7 +335,7 @@ fn split_icon(dock: TerminalDock) -> &'static str {
 }
 
 /// The "..." in the tab strip: splits, and where the panel sits.
-fn more_menu(ui: &Ui, rect: Rect, repo: &Repo, dock: TerminalDock, cmds: &mut Vec<Cmd>) {
+fn more_menu(ui: &Ui, rect: Rect, repo: &mut Repo, dock: TerminalDock, cmds: &mut Vec<Cmd>) {
     let response = icon_button(
         ui,
         rect,
@@ -344,7 +344,7 @@ fn more_menu(ui: &Ui, rect: Rect, repo: &Repo, dock: TerminalDock, cmds: &mut Ve
         "More terminal options",
     );
     let ctx = ui.ctx().clone();
-    let terminals = &repo.terminals;
+    let terminals = &mut repo.terminals;
     let group = terminals.tabs.get(terminals.active);
     let panes = group.map_or(0, |g| g.panes.len());
     let active = group.map_or(0, |g| g.active);
@@ -390,7 +390,7 @@ fn menu_placement(button: Rect, screen: Rect) -> (RectAlign, f32) {
 fn menu_items(
     ui: &mut Ui,
     ctx: &egui::Context,
-    terminals: &Terminals,
+    terminals: &mut Terminals,
     panes: usize,
     active: usize,
     dock: TerminalDock,
@@ -427,6 +427,14 @@ fn menu_items(
         if menu_item(ui, Some(icon::CLOSE), "Close Split", None, false).clicked() {
             cmds.push(Cmd::ClosePane(active));
         }
+    }
+    if let Some(pane) = terminals
+        .tabs
+        .get_mut(terminals.active)
+        .and_then(|g| g.panes.get_mut(active))
+        && menu_item(ui, None, "Copy all output", None, false).clicked()
+    {
+        ctx.copy_text(pane.all_text());
     }
     menu_separator(ui);
     for (choice, glyph, label) in [
@@ -513,6 +521,55 @@ fn screen_id(terminal: &Terminal) -> Id {
     Id::unique(("terminal_screen", terminal.id))
 }
 
+/// A drag keeps its press cell while wheel or edge scrolling moves the view.
+#[derive(Clone, Copy)]
+struct SelectionDrag {
+    anchor: Cell,
+    next_scroll: f64,
+}
+
+impl SelectionDrag {
+    fn update(&mut self, terminal: &mut Terminal, cell: (u16, u16), edge: f32, now: f64) {
+        // Distance beyond the edge is measured in rows. A held pointer keeps
+        // scrolling at a bounded rate independent of the rendering frame rate.
+        if edge != 0.0 && now >= self.next_scroll {
+            let lines = edge.abs().ceil().min(8.0).copysign(edge) as i32;
+            terminal.scroll(lines);
+            self.next_scroll = now + 0.05;
+        }
+        let end = (terminal.viewport_top() + usize::from(cell.0), cell.1);
+        terminal.selection = Some((self.anchor, end));
+    }
+}
+
+fn link_menu(ui: &Ui, response: &egui::Response, clicked_link: Option<String>) {
+    let id = response.id.with("link");
+    let open = response
+        .clicked()
+        .then_some(egui::SetOpenCommand::Bool(clicked_link.is_some()));
+    if let Some(link) = clicked_link {
+        ui.data_mut(|data| data.insert_temp(id, link));
+    }
+    Popup::menu(response)
+        .id(id)
+        .at_pointer_fixed()
+        .open_memory(open)
+        .frame(popup_frame())
+        .show(|ui| {
+            let Some(link) = ui.data(|data| data.get_temp::<String>(id)) else {
+                return;
+            };
+            ui.set_width(104.0);
+            if menu_item(ui, None, "Open link", None, false).clicked() {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(browser_url(&link)));
+            }
+            if menu_item(ui, None, "Copy link", None, false).clicked() {
+                ui.ctx().copy_text(link);
+            }
+        });
+}
+
 /// Draws the terminal into `rect`, and takes the focus when it is clicked.
 fn screen(ui: &mut Ui, rect: Rect, terminal: &mut Terminal) {
     let id = screen_id(terminal);
@@ -531,7 +588,7 @@ fn screen(ui: &mut Ui, rect: Rect, terminal: &mut Terminal) {
     let rows = (inner.height() / cell_h).floor().clamp(2.0, 300.0) as u16;
     terminal.resize(rows, cols);
 
-    let cell_at = |pos: egui::Pos2| -> Cell {
+    let cell_at = |pos: egui::Pos2| {
         let row = ((pos.y - inner.top()) / cell_h)
             .floor()
             .clamp(0.0, f32::from(rows - 1));
@@ -541,20 +598,28 @@ fn screen(ui: &mut Ui, rect: Rect, terminal: &mut Terminal) {
         (row as u16, col as u16)
     };
 
-    // Mouse: drag selects, a plain click clears, the wheel scrolls history.
-    if let Some(pos) = response.interact_pointer_pos() {
-        if response.drag_started() {
-            terminal.selection = Some((cell_at(pos), cell_at(pos)));
-        } else if response.dragged()
-            && let Some((start, _)) = terminal.selection
-        {
-            terminal.selection = Some((start, cell_at(pos)));
-        }
+    let primary = egui::PointerButton::Primary;
+    let drag = response.dragged_by(primary);
+    let pointer = response
+        .interact_pointer_pos()
+        .or_else(|| ui.input(|i| i.pointer.interact_pos()));
+    if response.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.primary_pressed())
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        let (row, col) = cell_at(origin);
+        let anchor = (terminal.viewport_top() + usize::from(row), col);
+        ui.data_mut(|d| {
+            d.insert_temp(
+                id,
+                SelectionDrag {
+                    anchor,
+                    next_scroll: 0.0,
+                },
+            )
+        });
     }
-    if response.clicked() {
-        terminal.selection = None;
-    }
-    if response.hovered() {
+    if response.hovered() || drag {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll.abs() >= 1.0 {
             let lines = (scroll / cell_h).round();
@@ -562,6 +627,33 @@ fn screen(ui: &mut Ui, rect: Rect, terminal: &mut Terminal) {
             terminal.scroll(lines as i32);
         }
     }
+    if (drag || response.drag_stopped_by(primary))
+        && let Some(pos) = pointer
+        && let Some(mut selection) = ui.data(|d| d.get_temp::<SelectionDrag>(id))
+    {
+        let edge = if drag {
+            ((inner.top() - pos.y).max(0.0) - (pos.y - inner.bottom()).max(0.0)) / cell_h
+        } else {
+            0.0
+        };
+        selection.update(terminal, cell_at(pos), edge, ui.input(|i| i.time));
+        ui.data_mut(|d| d.insert_temp(id, selection));
+        if edge != 0.0 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+    let top = terminal.viewport_top();
+    let clicked = if response.clicked_by(primary) {
+        terminal.selection = None;
+        pointer.filter(|p| inner.contains(*p)).and_then(|p| {
+            let (row, col) = cell_at(p);
+            terminal.link_at((top + usize::from(row), col))
+        })
+    } else {
+        None
+    };
+    link_menu(ui, &response, clicked);
 
     // Paint.
     let painter = ui.painter_at(rect);
@@ -604,7 +696,10 @@ fn screen(ui: &mut Ui, rect: Rect, terminal: &mut Terminal) {
             if cell.dim() {
                 fg = mix(fg, theme::bg_panel(), 0.4);
             }
-            if in_selection(terminal.selection, (row, col)) {
+            let line = top + usize::from(row);
+            if in_selection(terminal.selection, (line, col))
+                || (cell.is_wide() && in_selection(terminal.selection, (line, col + 1)))
+            {
                 bg = Some(selection_bg);
             }
             let x = inner.left() + f32::from(col) * cell_w;
@@ -721,14 +816,7 @@ fn keyboard(ui: &Ui, terminal: &mut Terminal) {
             }
             // With text selected this copies it, as in other terminals.
             // Otherwise Ctrl+C interrupts whatever is running.
-            Event::Copy => match terminal.selected_text() {
-                Some(text) => {
-                    ui.ctx().copy_text(text);
-                    terminal.selection = None;
-                }
-                None if ctrl_is_command => terminal.send(&[0x03]),
-                None => {}
-            },
+            Event::Copy => terminal.copy_selection(ui.ctx()),
             Event::Cut if ctrl_is_command => terminal.send(&[0x18]),
             Event::Key {
                 key,
@@ -756,6 +844,70 @@ fn keyboard(ui: &Ui, terminal: &mut Terminal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn copies_numbered_pty_output_across_viewports() {
+        #[cfg(windows)]
+        let command = r#"cmd.exe /d /q /c "for /L %i in (1,1,90) do @echo row-%i""#;
+        #[cfg(not(windows))]
+        let command = r#"/bin/sh -c "i=1; while [ $i -le 90 ]; do echo row-$i; i=$((i+1)); done""#;
+        let mut terminal =
+            Terminal::spawn(&std::env::temp_dir(), command, &egui::Context::default())
+                .expect("spawn numbered-output fixture");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !terminal.screen().contents().contains("row-90") {
+            assert!(
+                Instant::now() < deadline,
+                "PTY output: {:?}",
+                terminal.screen().contents()
+            );
+            terminal.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        terminal.scroll(1000);
+        let first = terminal
+            .screen()
+            .rows(0, 80)
+            .position(|s| s == "row-1")
+            .unwrap() as u16;
+        let mut drag = SelectionDrag {
+            anchor: (terminal.viewport_top() + usize::from(first), 0),
+            next_scroll: 0.0,
+        };
+        terminal.scroll(-24);
+        drag.update(&mut terminal, (23, 5), 0.0, 0.0);
+        assert!(
+            terminal
+                .selected_text()
+                .unwrap()
+                .starts_with("row-1\nrow-2\n")
+        );
+        for tick in 1..=12 {
+            drag.update(&mut terminal, (23, 5), -8.0, f64::from(tick));
+        }
+        assert_eq!(terminal.screen().scrollback(), 0);
+        let last = terminal
+            .screen()
+            .rows(0, 80)
+            .position(|s| s == "row-90")
+            .unwrap() as u16;
+        drag.update(&mut terminal, (last, 5), 0.0, 13.0);
+        let expected = (1..=90)
+            .map(|i| format!("row-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(terminal.selected_text().unwrap(), expected);
+        drag.anchor = (terminal.viewport_top() + usize::from(last), 5);
+        for tick in 14..=26 {
+            drag.update(&mut terminal, (first, 0), 8.0, f64::from(tick));
+        }
+        assert_eq!(terminal.selected_text().unwrap(), expected);
+        terminal.scroll(42);
+        let offset = terminal.screen().scrollback();
+        assert!(terminal.all_text().contains(&expected));
+        assert_eq!(terminal.screen().scrollback(), offset);
+    }
 
     #[test]
     fn selections_run_like_text() {
