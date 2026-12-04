@@ -19,7 +19,9 @@
 //! on another file, taken while a sound is heard and given back when it
 //! stops or pauses.
 
+mod cues;
 mod meter;
+pub use cues::Cue;
 
 use meter::{History, Metered};
 use std::fs::{File, OpenOptions};
@@ -765,6 +767,7 @@ pub struct Control {
 }
 
 pub struct Player {
+    pub cues: cues::CuePlayer,
     ctx: eframe::egui::Context,
     director: Director,
     data_dir: Option<PathBuf>,
@@ -779,6 +782,7 @@ impl Player {
         let (first, windows) = first_window(data_dir.as_deref());
         Self {
             ctx,
+            cues: Default::default(),
             director: Director::new(first),
             data_dir,
             shared: None,

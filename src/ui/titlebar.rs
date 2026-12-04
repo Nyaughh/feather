@@ -277,6 +277,7 @@ fn file_menu(
     let response = ui
         .interact(rect, Id::unique("file_menu"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    super::interactions::widget(&response);
     let open = Popup::is_id_open(&ctx, Popup::default_response_id(&response));
     let color = if response.hovered() || open {
         ui.painter()

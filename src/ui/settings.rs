@@ -82,6 +82,7 @@ pub fn show(
                 });
         });
     if close || modal.should_close() {
+        super::interactions::action(ctx, crate::sound::Cue::Back);
         *open = false;
     }
 }
@@ -424,6 +425,7 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
 fn toggle(ui: &mut Ui, name: &str, on: &mut bool) {
     let (rect, response) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    super::interactions::widget(&response);
     if response.clicked() {
         *on = !*on;
     }
@@ -493,12 +495,12 @@ fn stepper(
 fn sound_rows(ui: &mut Ui, settings: &mut Settings, library: &Library) {
     let has_sound = library
         .find(&settings.theme_name)
-        .is_some_and(|t| t.sound.is_some());
+        .is_some_and(|t| t.sound.is_some() || t.interaction.has_cues());
     row(
         ui,
         "Theme sounds",
         if has_sound {
-            "Play the sound this theme comes with."
+            "Play this theme's music and interaction sounds."
         } else {
             "Play the sound a theme comes with. This theme has none."
         },

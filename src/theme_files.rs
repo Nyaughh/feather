@@ -107,6 +107,7 @@ pub struct FileTheme {
     /// What to play, if the theme has a sound and the user turns theme
     /// sounds on.
     pub sound: Option<Sound>,
+    pub interaction: Interaction,
 }
 
 impl FileTheme {
@@ -239,6 +240,27 @@ pub enum Play {
     Off,
 }
 
+/// Short interface sounds are independent of background playback.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Interaction {
+    pub row_highlight: Option<Color32>,
+    pub hover: Option<CueFile>,
+    pub activate: Option<CueFile>,
+    pub back: Option<CueFile>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CueFile {
+    Embedded(&'static [u8]),
+    Local(SoundFile),
+}
+
+impl Interaction {
+    pub fn has_cues(&self) -> bool {
+        self.hover.is_some() || self.activate.is_some() || self.back.is_some()
+    }
+}
+
 /// A theme's sound, as `[sound]` in the manifest describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sound {
@@ -324,7 +346,7 @@ pub struct Parsed {
 
 // ── Reading a manifest ─────────────────────────────────────────────────────
 
-const TOP_KEYS: [&str; 9] = [
+const TOP_KEYS: [&str; 10] = [
     "name",
     "description",
     "author",
@@ -334,7 +356,9 @@ const TOP_KEYS: [&str; 9] = [
     "character",
     "panels",
     "sound",
+    "interaction",
 ];
+const INTERACTION_KEYS: [&str; 4] = ["row_highlight", "hover", "activate", "back"];
 const BACKGROUND_KEYS: [&str; 8] = [
     "type",
     "image",
@@ -706,6 +730,37 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
             Err(e) => broken.push(e),
         }
     }
+    let mut interaction = Interaction::default();
+    if let Some(table) = table(&root, "interaction")? {
+        let section = Section::new("interaction", table, &INTERACTION_KEYS, &mut warnings);
+        interaction.row_highlight = section.color("row_highlight")?;
+        for (key, slot) in [
+            ("hover", &mut interaction.hover),
+            ("activate", &mut interaction.activate),
+            ("back", &mut interaction.back),
+        ] {
+            let Some(name) = section.text(key)? else {
+                continue;
+            };
+            if dir.is_none() && id == BUNDLED_ID {
+                let bytes: &'static [u8] = match name.as_str() {
+                    "hover.wav" => include_bytes!("../assets/themes/persona/hover.wav"),
+                    "activate.wav" => include_bytes!("../assets/themes/persona/activate.wav"),
+                    "back.wav" => include_bytes!("../assets/themes/persona/back.wav"),
+                    _ => {
+                        broken.push(format!("Unknown bundled cue {name}"));
+                        continue;
+                    }
+                };
+                *slot = Some(CueFile::Embedded(bytes));
+            } else {
+                match sound_file(dir, &name, &place("interaction", key)) {
+                    Ok(file) => *slot = Some(CueFile::Local(file)),
+                    Err(e) => broken.push(e),
+                }
+            }
+        }
+    }
     let mut sound = None;
     if let Some(table) = table(&root, "sound")? {
         let mut section = Section::new("sound", table, &SOUND_KEYS, &mut warnings);
@@ -736,7 +791,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
                 place("sound", "pause_unfocused")
             ));
         }
-        match sound_file(dir, &file) {
+        match sound_file(dir, &file, "[sound] file") {
             Ok(file) => {
                 sound = Some(Sound {
                     file,
@@ -766,6 +821,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
             dark,
             light,
             visuals,
+            interaction,
             sound,
         },
         broken,
@@ -930,9 +986,16 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
 
 /// Checks a sound a manifest names, as [`image_file`] does a picture, and
 /// that it starts like a sound Feather can play (only the start is read).
-fn sound_file(dir: Option<&Path>, name: &str) -> Result<SoundFile, String> {
-    let shown = format!("[sound] file \"{name}\"");
+fn sound_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<SoundFile, String> {
+    let shown = format!("{setting} \"{name}\"");
     let (dir, relative) = relative_name(dir, name, &shown, &SOUND)?;
+    let (Some(root), Some(folder)) = (dir.parent(), dir.file_name()) else {
+        return Err(format!("{shown}: the theme's folder can't be found."));
+    };
+    checked_sound(root, Path::new(folder).join(relative), &shown)
+}
+
+fn checked_sound(root: &Path, relative: PathBuf, shown: &str) -> Result<SoundFile, String> {
     let kind = match extension(&relative).as_str() {
         "ogg" | "oga" => SoundKind::Ogg,
         "wav" => SoundKind::Wav,
@@ -945,7 +1008,7 @@ fn sound_file(dir: Option<&Path>, name: &str) -> Result<SoundFile, String> {
             ));
         }
     };
-    let (root, from_root, file, len) = open_in_theme(dir, &relative, &shown)?;
+    let (file, len) = safe_fs::open_inside(root, &relative).map_err(|e| format!("{shown} {e}."))?;
     if len > MAX_SOUND_BYTES {
         return Err(format!(
             "{shown} is {}; sound files can be up to {}. A short loop is plenty.",
@@ -957,9 +1020,9 @@ fn sound_file(dir: Option<&Path>, name: &str) -> Result<SoundFile, String> {
     crate::sound::probe(file, len, kind)
         .map_err(|e| format!("{shown} couldn't be read as a sound: {e}."))?;
     Ok(SoundFile {
-        root,
-        path: dir.join(&relative),
-        relative: from_root,
+        path: root.join(&relative),
+        root: root.to_owned(),
+        relative,
         kind,
         len,
         modified,
@@ -985,6 +1048,7 @@ pub fn bundled() -> &'static FileTheme {
             light: themes::FEATHER_LIGHT,
             visuals: Visuals::NONE,
             sound: None,
+            interaction: Interaction::default(),
         },
     })
 }
@@ -994,6 +1058,7 @@ pub fn bundled() -> &'static FileTheme {
 /// Every theme in the themes folder, and what is wrong with any of them.
 #[derive(Debug, Default)]
 pub struct Scan {
+    persona_music: Option<SoundFile>,
     pub themes: Vec<FileTheme>,
     pub problems: Vec<Problem>,
 }
@@ -1006,6 +1071,7 @@ pub fn scan(dir: &Path) -> Scan {
         // No folder yet (or none that can be read): no themes from it.
         return out;
     };
+    let mut lobby_files = Vec::new();
     let mut folders: Vec<(String, PathBuf)> = Vec::new();
     // Looked through one at a time, up to a limit, so a folder someone
     // filled with something else can't make this slow.
@@ -1028,6 +1094,18 @@ pub fn scan(dir: &Path) -> Scan {
         // Not following links: a link to a folder is reported, not read.
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => folders.push((name, entry.path())),
+            Ok(kind)
+                if kind.is_file()
+                    && matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "persona-lobby.mp3"
+                            | "persona-lobby.ogg"
+                            | "persona-lobby.flac"
+                            | "persona-lobby.wav"
+                    ) =>
+            {
+                lobby_files.push(name)
+            }
             Ok(kind) if kind.is_symlink() => out.problems.push(Problem {
                 folder: name,
                 message: "This is a link to another folder. Themes have to be real folders \
@@ -1036,6 +1114,26 @@ pub fn scan(dir: &Path) -> Scan {
                 severity: Severity::NotLoaded,
             }),
             _ => {}
+        }
+    }
+    lobby_files.sort();
+    if let Some(name) = lobby_files.first() {
+        match checked_sound(dir, PathBuf::from(name), name) {
+            Ok(file) => out.persona_music = Some(file),
+            Err(message) => out.problems.push(Problem {
+                folder: "Persona".into(),
+                severity: Severity::Broken,
+                message,
+            }),
+        }
+        if lobby_files.len() > 1 {
+            out.problems.push(Problem {
+                folder: "Persona".into(),
+                severity: Severity::Warning,
+                message: format!(
+                    "Multiple lobby recordings found. Selected {name} alphabetically."
+                ),
+            });
         }
     }
     folders.sort();
@@ -1291,7 +1389,17 @@ impl Library {
 /// stays as it last loaded, with the problem shown, so the window doesn't
 /// flick back to the default while someone types.
 pub fn merge(previous: &[FileTheme], scan: Scan) -> (Vec<FileTheme>, Vec<Problem>) {
-    let mut themes = vec![bundled().clone()];
+    let mut persona = bundled().clone();
+    persona.sound = scan.persona_music.map(|file| Sound {
+        file,
+        play: Play::Loop,
+        volume: 0.4,
+        fade_in: 0.5,
+        fade_out: 0.5,
+        delay: 0.0,
+        pause_unfocused: true,
+    });
+    let mut themes = vec![persona];
     let mut ids: HashSet<String> = HashSet::new();
     for theme in scan.themes {
         ids.insert(theme.id.clone());
@@ -1601,6 +1709,43 @@ mod tests {
     }
 
     #[test]
+    fn persona_local_lobby_slot_loads_loops_and_clears_on_removal() {
+        let dir = temp_dir("persona-lobby");
+        let track = dir.join("persona-lobby.wav");
+        fs::write(&track, crate::sound::tests::silent_wav(0.5)).unwrap();
+        let mut library = Library::bundled_only();
+        assert!(library.take(scan(&dir)));
+        assert!(library.problems.is_empty());
+        let persona = library.find(BUNDLED_ID).unwrap();
+        assert!(persona.interaction.has_cues());
+        let sound = persona.sound.as_ref().unwrap();
+        assert_eq!(sound.file.path, track);
+        assert_eq!(sound.play, Play::Loop);
+        fs::remove_file(track).unwrap();
+        assert!(library.take(scan(&dir)));
+        assert!(library.find(BUNDLED_ID).unwrap().sound.is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn local_interaction_files_use_the_same_checks_as_music() {
+        let (dir, parsed) = sound_theme(
+            "ui-cues",
+            "[interaction]\nhover = \"water.wav\"\nactivate = \"../elsewhere.wav\"\nback = \"missing.wav\"\n",
+        );
+        assert!(matches!(
+            parsed.theme.interaction.hover,
+            Some(CueFile::Local(_))
+        ));
+        assert!(parsed.theme.interaction.activate.is_none());
+        assert!(parsed.theme.interaction.back.is_none());
+        assert_eq!(parsed.broken.len(), 2);
+        assert!(parsed.theme.sound.is_none());
+        assert_eq!(parse_ok(MINIMAL).theme.interaction, Interaction::default());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_sound_is_read_with_its_defaults() {
         let (dir, parsed) = sound_theme("sound-defaults", "[sound]\nfile = \"water.wav\"\n");
         assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
@@ -1865,6 +2010,7 @@ mod tests {
             ..good
         };
         let scan = Scan {
+            persona_music: None,
             themes: Vec::new(),
             problems: vec![Problem {
                 folder: "ink".to_owned(),
@@ -2184,6 +2330,7 @@ mod tests {
             .chain(&CHARACTER_KEYS)
             .chain(&PANEL_KEYS)
             .chain(&SOUND_KEYS)
+            .chain(&INTERACTION_KEYS)
             .chain(&SEED_COLORS)
             .chain(&["radius"]);
         for key in keys {

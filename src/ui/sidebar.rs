@@ -104,6 +104,7 @@ fn repo_switcher(ui: &mut Ui, repo: &Repo, settings: &Settings, cmds: &mut Vec<C
     let response = ui
         .interact(rect, ui.scope_id().with("repo_switcher"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    super::interactions::widget(&response);
     let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
     paint_row_bg(ui, rect, response.hovered() || open, false);
 
@@ -840,6 +841,7 @@ fn more_actions(ui: &mut Ui, repo: &GitRepo, size: f32, cmds: &mut Vec<Cmd>) {
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("More git actions");
+    super::interactions::widget(&response);
     let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
     // Shaped like the Commit button beside it.
     ui.painter().rect_filled(
@@ -1699,6 +1701,7 @@ fn footer_row(ui: &Ui, rect: Rect, id: &str, glyph: &str, label: &str, detail: &
     let response = ui
         .interact(rect, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    super::interactions::widget(&response);
     let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
     let active = response.hovered() || open;
     paint_row_bg(ui, rect, active, false);

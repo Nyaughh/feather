@@ -195,13 +195,20 @@ character is shrunk, keeping its shape, to half the window's width. It stands
 Menus, popups and dialogs are always solid. Over water, the panels act as
 frosted glass: the ripples and bubbles behind them are softened.
 
+### `[interaction]`
+
+All four keys are optional. `row_highlight` takes a color and paints hovered rows with a square, full-width bar and an inset lower edge. Choose a fill that keeps both text and muted shortcuts legible. The row keeps its original hit area.
+
+`hover`, `activate` and `back` each name a short audio file in the theme folder, using the same formats, size and path checks as `[sound]`. Theme sounds must be enabled. Entering a menu item plays the hover cue once. Choosing an item plays the activate cue. Dismissing a menu or dialog with Escape plays the back cue. Cues use the volume set in Settings. The music playback button controls the background track independently.
+
+The bundled Persona theme includes three original CC0 cues and a local music slot. To use your own copy of “I Will Protect You -Reload-” by ATLUS Sound Team, open Settings > Appearance > Open themes folder and place your MP3 directly in that folder as `persona-lobby.mp3`. The slot also accepts `.ogg`, `.flac` and `.wav` with the same base name and the usual 10 MB limit. With Persona selected and Theme sounds enabled, the theme loops the track through the existing playback control. Removing the file clears the slot.
+
 ### `[sound]`
 
 A sound the theme plays: a gentle chime when Feather starts, say, or
 water lapping in a loop. **Nothing plays unless the person turns on Settings >
 Appearance > Theme sounds**, which is off to begin with; there they also set
-the volume and can choose Once or Loop over what the theme says. Feather's
-own themes have no sound.
+the volume and can choose Once or Loop over what the theme says.
 
 | Key               | Type                                     | Default   | Meaning |
 |-------------------|------------------------------------------|-----------|---------|

@@ -40,6 +40,17 @@ pub fn paint_icon(ui: &Ui, center: Pos2, icon: &str, size: f32, color: Color32) 
 
 /// Rounded hover/selection wash behind a list row.
 pub fn paint_row_bg(ui: &Ui, rect: Rect, hovered: bool, selected: bool) {
+    if hovered && let Some(fill) = theme::row_highlight() {
+        // An offset lower strip gives the highlight its silhouette inside the
+        // original row bounds. Neither the label nor the hit target moves.
+        let seam = rect.bottom() - 5.0;
+        let upper = Rect::from_min_max(rect.min, pos2(rect.right(), seam));
+        let lower = Rect::from_min_max(pos2(rect.left() + 12.0, seam), rect.max);
+        ui.painter().rect_filled(upper, 0, fill);
+        ui.painter()
+            .rect_filled(lower, 0, fill.lerp_to_gamma(theme::accent(), 0.38));
+        return;
+    }
     let fill = if selected {
         theme::selected_bg()
     } else if hovered {
@@ -56,6 +67,7 @@ pub fn icon_button(ui: &Ui, rect: Rect, id: Id, icon: &str, tooltip: &str) -> Re
     let response = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    super::interactions::widget(&response);
     let color = if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(5), theme::overlay(22));
@@ -73,6 +85,8 @@ pub enum ButtonKind {
     Primary,
     /// Subtle outline.
     Secondary,
+    /// Secondary button that dismisses a dialog.
+    Back,
     /// Filled red, for destructive confirmation.
     Danger,
 }
@@ -98,6 +112,10 @@ pub fn button(
     };
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), sense);
     if enabled {
+        super::interactions::widget(&response);
+        if kind == ButtonKind::Back && response.clicked() {
+            super::interactions::action(ui.ctx(), crate::sound::Cue::Back);
+        }
         response = response.on_hover_cursor(CursorIcon::PointingHand);
     }
     let hovered = enabled && response.hovered();
@@ -121,7 +139,7 @@ pub fn button(
             Stroke::NONE,
             Color32::WHITE,
         ),
-        ButtonKind::Secondary => (
+        ButtonKind::Secondary | ButtonKind::Back => (
             if hovered {
                 theme::overlay(20)
             } else {
@@ -197,6 +215,7 @@ fn menu_row(
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    super::interactions::widget(&response);
     paint_row_bg(ui, rect, response.hovered(), false);
 
     let mid = rect.center().y;
@@ -254,6 +273,9 @@ pub fn submenu_row(ui: &mut Ui, label: &str, detail: &str, enabled: bool) -> Res
         ui.ctx(),
         egui::containers::menu::SubMenu::id_from_widget_id(response.id),
     );
+    if enabled {
+        super::interactions::widget(&response);
+    }
     paint_row_bg(ui, rect, enabled && (response.hovered() || open), false);
     let (text, muted) = if enabled {
         (theme::text(), theme::text_secondary())
@@ -301,6 +323,9 @@ pub fn command_item(
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     let mid = rect.center().y;
+    if enabled {
+        super::interactions::widget(&response);
+    }
     paint_row_bg(ui, rect, enabled && response.hovered(), false);
     let (color, muted) = if enabled {
         (theme::text(), theme::text_muted())
@@ -374,6 +399,9 @@ pub fn segmented(ui: &mut Ui, id: Id, labels: &[&str], selected: usize) -> Optio
             .interact(seg, id.with(i), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         let active = i == selected;
+        if !active {
+            super::interactions::widget(&response);
+        }
         if active {
             ui.painter()
                 .rect_filled(seg, CornerRadius::same(5), theme::overlay(26));

@@ -3,7 +3,7 @@
 # setting. Its look is inspired by Kueori/Persona-Theme.
 
 name = "Persona"
-description = "Deep-blue animated water behind navy glass, with square corners and a bright cyan accent. Inspired by Kueori/Persona-Theme."
+description = "Deep-blue animated water behind navy glass, with offset blue menu highlights and three short interaction tones. Inspired by Kueori/Persona-Theme."
 
 # Dark only: with no [light] section, light mode uses these colours too.
 [dark]
@@ -31,3 +31,13 @@ scrim = 0
 # Navy glass: just over half solid. The Showcase switch in Settings makes the
 # panels nearly clear.
 opacity = 0.55
+
+[interaction]
+row_highlight = "#1337ba"
+hover = "hover.wav"
+activate = "activate.wav"
+back = "back.wav"
+
+# Optional local lobby music for the bundled theme: put your copy of
+# “I Will Protect You -Reload-” in the themes folder as persona-lobby.mp3.
+# Ogg, FLAC and WAV recordings can use the matching extension instead.

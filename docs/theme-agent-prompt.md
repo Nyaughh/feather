@@ -68,7 +68,7 @@ themes/
 ```
 
 Folders whose names start with `.` are ignored, and so are files lying
-directly in the themes folder. To change a theme, edit its `theme.toml` in
+directly in the themes folder except for Persona's local music slot. To change a theme, edit its `theme.toml` in
 place. Feather reads a folder again once it has stopped changing for about
 half a second, so writing several files one after another is fine.
 
@@ -204,6 +204,14 @@ Feather lays a soft strip of the `shell` colour just under that line, as
 strong as that part needs, so `text` reaches 4.5:1 and `text_secondary` 3:1
 everywhere. Text on buttons, fields and dialogs is on something solid and
 gets none.
+
+### `[interaction]`
+
+All four keys are optional. `row_highlight` takes a color and paints hovered rows with a square, full-width bar and an inset lower edge. Choose a fill that keeps both text and muted shortcuts legible. The row keeps its original hit area.
+
+`hover`, `activate` and `back` each name a short audio file in the theme folder, using the same formats, size and path checks as `[sound]`. Theme sounds must be enabled. Entering a menu item plays the hover cue once. Choosing an item plays the activate cue. Dismissing a menu or dialog with Escape plays the back cue. Cues use the volume set in Settings. The music playback button controls the background track independently.
+
+The bundled Persona theme includes three original CC0 cues and a local music slot. To use your own copy of “I Will Protect You -Reload-” by ATLUS Sound Team, open Settings > Appearance > Open themes folder and place your MP3 directly in that folder as `persona-lobby.mp3`. The slot also accepts `.ogg`, `.flac` and `.wav` with the same base name and the usual 10 MB limit. With Persona selected and Theme sounds enabled, the theme loops the track through the existing playback control. Removing the file clears the slot.
 
 ### `[sound]` (optional)
 

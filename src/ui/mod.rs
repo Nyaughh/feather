@@ -2,6 +2,7 @@
 //! in the title bar, the sidebar and the content area.
 
 mod content;
+pub(crate) mod interactions;
 mod search;
 mod settings;
 mod sidebar;
@@ -52,6 +53,8 @@ fn right_dock_size(available: f32) -> (f32, std::ops::RangeInclusive<f32>) {
 
 pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     let ctx = ui.ctx().clone();
+    let esc_popup =
+        egui::Popup::is_any_open(&ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     // A theme's background, under everything else.
     app.backdrop.paint(&ctx, ui.painter(), ctx.content_rect());
     titlebar::show(
@@ -171,6 +174,9 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     update_prompt(&ctx, &mut app.updater, cmds);
     toast_ui(&ctx, &mut app.toast);
     titlebar::frame(&ctx);
+    if esc_popup && !egui::Popup::is_any_open(&ctx) {
+        interactions::action(&ctx, crate::sound::Cue::Back);
+    }
 }
 
 /// A scroll area that only lays out the rows currently on screen.
@@ -286,7 +292,12 @@ fn welcome(ui: &mut Ui, settings: &Settings, cmds: &mut Vec<Cmd>) {
                         .color(theme::text_secondary()),
                 );
                 ui.add_space(22.0);
-                if button(ui, ButtonKind::Primary, "Open repository", None, true).clicked() {
+                let open = if theme::row_highlight().is_some() {
+                    widgets::menu_item(ui, Some(icon::FOLDER), "Open repository", None, false)
+                } else {
+                    button(ui, ButtonKind::Primary, "Open repository", None, true)
+                };
+                if open.clicked() {
                     cmds.push(Cmd::PickRepo);
                 }
                 ui.add_space(8.0);
@@ -314,6 +325,7 @@ fn welcome(ui: &mut Ui, settings: &Settings, cmds: &mut Vec<Cmd>) {
                         let (rect, response) =
                             ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
                         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        interactions::widget(&response);
                         paint_row_bg(ui, rect.shrink2(vec2(0.0, 1.0)), response.hovered(), false);
                         let mid = rect.center().y;
                         let name = path
@@ -367,7 +379,7 @@ fn dialog_body(ui: &mut Ui, text: String) {
 }
 
 fn dialog(ctx: &egui::Context, name: &str, add: impl FnOnce(&mut Ui)) -> bool {
-    Modal::new(Id::unique(name))
+    let dismissed = Modal::new(Id::unique(name))
         .frame(popup_frame().inner_margin(Margin::same(20)))
         .backdrop_color(Color32::from_black_alpha(140))
         .show(ctx, |ui| {
@@ -375,7 +387,11 @@ fn dialog(ctx: &egui::Context, name: &str, add: impl FnOnce(&mut Ui)) -> bool {
             ui.spacing_mut().item_spacing.y = 0.0;
             add(ui);
         })
-        .should_close()
+        .should_close();
+    if dismissed {
+        interactions::action(ctx, crate::sound::Cue::Back);
+    }
+    dismissed
 }
 
 fn discard_modal(ctx: &egui::Context, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
@@ -413,7 +429,7 @@ fn discard_modal(ctx: &egui::Context, repo: &mut GitRepo, cmds: &mut Vec<Cmd>) {
                 cmds.push(Cmd::Act(Action::Discard(change.clone())));
                 close = true;
             }
-            if button(ui, ButtonKind::Secondary, "Cancel", None, true).clicked() {
+            if button(ui, ButtonKind::Back, "Cancel", None, true).clicked() {
                 close = true;
             }
         });
@@ -459,7 +475,7 @@ fn discard_all_modal(ctx: &egui::Context, repo: &mut GitRepo, cmds: &mut Vec<Cmd
                 cmds.push(Cmd::Act(Action::DiscardAll));
                 close = true;
             }
-            if button(ui, ButtonKind::Secondary, "Cancel", None, true).clicked() {
+            if button(ui, ButtonKind::Back, "Cancel", None, true).clicked() {
                 close = true;
             }
         });
@@ -488,7 +504,7 @@ fn drop_stash_modal(ctx: &egui::Context, repo: &mut GitRepo, cmds: &mut Vec<Cmd>
                 cmds.push(Cmd::Act(Action::StashDrop(stash.index)));
                 close = true;
             }
-            if button(ui, ButtonKind::Secondary, "Cancel", None, true).clicked() {
+            if button(ui, ButtonKind::Back, "Cancel", None, true).clicked() {
                 close = true;
             }
         });
@@ -524,7 +540,7 @@ fn leave_modal(ctx: &egui::Context, app: &App, cmds: &mut Vec<Cmd>) {
             if button(ui, ButtonKind::Secondary, "Don't save", None, true).clicked() {
                 cmds.push(Cmd::LeaveDiscarding);
             }
-            if button(ui, ButtonKind::Secondary, "Cancel", None, true).clicked() {
+            if button(ui, ButtonKind::Back, "Cancel", None, true).clicked() {
                 cmds.push(Cmd::LeaveCancelled);
             }
         });
@@ -600,7 +616,7 @@ fn theme_import_modal(ctx: &egui::Context, app: &mut App) {
                 if button(ui, ButtonKind::Primary, "Import", None, ready).clicked() {
                     import = true;
                 }
-                if button(ui, ButtonKind::Secondary, "Cancel", None, true).clicked() {
+                if button(ui, ButtonKind::Back, "Cancel", None, true).clicked() {
                     cancel = true;
                 }
             });
@@ -629,6 +645,7 @@ fn theme_import_modal(ctx: &egui::Context, app: &mut App) {
             Err(error) => draft.error = Some(error),
         }
     } else if cancel || dismissed {
+        interactions::action(ctx, crate::sound::Cue::Back);
         app.theme_import = None;
     }
 }

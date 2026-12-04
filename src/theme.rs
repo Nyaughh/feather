@@ -68,6 +68,7 @@ const fn rgb(hex: u32) -> Color32 {
 thread_local! {
     // Only the UI thread reads colors.
     static CURRENT: Cell<Palette> = const { Cell::new(themes::FEATHER_DARK) };
+    static ROW_HIGHLIGHT: Cell<Option<Color32>> = const { Cell::new(None) };
     static STAMP: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -75,6 +76,10 @@ thread_local! {
 /// compare it to know when they are stale.
 pub fn stamp() -> u64 {
     STAMP.with(Cell::get)
+}
+
+pub fn row_highlight() -> Option<Color32> {
+    ROW_HIGHLIGHT.with(Cell::get)
 }
 
 fn palette() -> Palette {
@@ -492,6 +497,13 @@ pub fn apply(ctx: &egui::Context, settings: &Settings, files: &Library) -> bool 
     ctx.data_mut(|d| d.insert_temp(styled, signature));
 
     let next = resolve(settings, system_dark, &files.themes);
+    ROW_HIGHLIGHT.with(|fill| {
+        fill.set(
+            files
+                .find(&settings.theme_name)
+                .and_then(|theme| theme.interaction.row_highlight),
+        )
+    });
     CURRENT.with(|current| current.set(next));
     STAMP.with(|stamp| stamp.set(stamp.get() + 1));
     ctx.set_theme(if next.dark {

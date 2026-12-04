@@ -2085,10 +2085,24 @@ impl eframe::App for App {
             in_use,
         );
 
+        ui::interactions::begin(
+            &ctx,
+            in_use
+                && self.settings.theme_sounds
+                && file_theme.is_some_and(|theme| theme.interaction.has_cues()),
+        );
         let mut cmds = Vec::new();
         self.tick(&ctx, &mut cmds);
         self.shortcuts(&ctx, &mut cmds);
         ui::root(self, ui, &mut cmds);
+        self.sound.cues.dispatch(
+            ui::interactions::finish(&ctx),
+            self.themes
+                .find(&self.settings.theme_name)
+                .map(|theme| &theme.interaction),
+            &self.settings,
+            in_use,
+        );
         // Strips under text the backdrop would make hard to read, now that
         // all of it is drawn.
         self.backdrop.back_text(&ctx, ui.layer_id());

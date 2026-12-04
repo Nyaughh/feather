@@ -759,6 +759,7 @@ fn find_bar(ui: &mut Ui, buffer: &EditBuffer, slot: &mut Option<FindBar>, jump: 
                 field.request_focus();
             }
             if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                super::interactions::action(ui.ctx(), crate::sound::Cue::Back);
                 close = true;
             }
         });
@@ -823,6 +824,7 @@ fn find_bar(ui: &mut Ui, buffer: &EditBuffer, slot: &mut Option<FindBar>, jump: 
     }
     let shut = slot_for(ui);
     if icon_button(ui, shut, Id::unique("find_close"), icon::CLOSE, "Close").clicked() {
+        super::interactions::action(ui.ctx(), crate::sound::Cue::Back);
         close = true;
     }
 

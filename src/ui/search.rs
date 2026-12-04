@@ -476,6 +476,7 @@ pub fn quick_open(ctx: &egui::Context, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
                         let (rect, response) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                         let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                        super::interactions::widget(&response);
                         let selected = i == state.selected;
                         paint_row_bg(ui, rect, response.hovered(), selected);
                         if selected && moved {
@@ -515,9 +516,11 @@ pub fn quick_open(ctx: &egui::Context, repo: &mut Repo, cmds: &mut Vec<Cmd>) {
         });
 
     if let Some(path) = chosen {
+        super::interactions::action(ctx, crate::sound::Cue::Activate);
         cmds.push(Cmd::OpenFile(path));
         *slot = None;
     } else if modal.should_close() {
+        super::interactions::action(ctx, crate::sound::Cue::Back);
         *slot = None;
     }
 }
