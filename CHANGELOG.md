@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- **Several repositories in one folder**: Feather finds Git repositories in subfolders, even when the folder itself isn't one, and lists them in the Git tab with each one's branch and number of changes. The Git tab follows the file you're editing, or you can pick a repository from the searchable list. File marks, blame and search come from the repository each file belongs to. Set how deep to look, or turn it off, in **Settings > Git**.
+- **Theme sounds**: a theme can come with a sound (`[sound]` in theme.toml: Ogg, WAV, MP3 or FLAC) that plays once when Feather starts or loops, with its own volume, fades and delay. Loops go quiet while Feather isn't the active window. Nothing plays unless you turn on **Settings > Appearance > Theme sounds**, where you also set the volume and can choose Once or Loop.
+- **Quotes in the Shell setting**: **Settings > Terminal > Shell** now understands double quotes, so `claude "fix the tests"` passes one argument and a program path with spaces can be quoted.
+- On Linux, Feather now needs the ALSA sound library (`libasound2`), which almost every desktop already has.
+
 ## 0.7.0
 
 - **Themes with a background**: a theme can now set a picture or Feather's animated water behind the window, add an optional character picture, and make the panels see-through. Pick one under **Settings > Theme**.
