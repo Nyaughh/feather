@@ -14,7 +14,8 @@
 //! The manifest gives the theme's colors, as the same seed colors the
 //! built-in themes are made from, and optionally a background (a picture, or
 //! Feather's animated water), the user's own character picture in front of
-//! it, and how see-through the panels are. `docs/themes.md` is the full reference.
+//! it, how see-through the panels are, and a sound to play (only ever if the
+//! user turns theme sounds on). `docs/themes.md` is the full reference.
 //!
 //! A thread watches the folder and reads it again a moment after anything in
 //! it changes, so a new or edited theme shows up without a restart. Nothing
@@ -45,6 +46,13 @@ pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// SVGs are text and get slow to draw long before they get this big.
 pub const MAX_SVG_BYTES: u64 = 5 * 1024 * 1024;
+/// The largest sound file a theme may use. It is held in memory while it
+/// plays, so this is kept small: a few minutes of compressed sound.
+pub const MAX_SOUND_BYTES: u64 = 10 * 1024 * 1024;
+/// The longest fade in or out, and the longest wait before playing, in
+/// seconds.
+pub const MAX_FADE: f32 = 30.0;
+pub const MAX_DELAY: f32 = 60.0;
 /// The widest or tallest a picture may be, in pixels.
 pub const MAX_IMAGE_SIDE: u32 = 8192;
 /// How many theme folders are read; the rest are reported and skipped.
@@ -96,6 +104,9 @@ pub struct FileTheme {
     pub dark: Palette,
     pub light: Palette,
     pub visuals: Visuals,
+    /// What to play, if the theme has a sound and the user turns theme
+    /// sounds on.
+    pub sound: Option<Sound>,
 }
 
 impl FileTheme {
@@ -217,6 +228,71 @@ pub struct ImageFile {
     pub modified: Option<SystemTime>,
 }
 
+/// When a theme's sound plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Play {
+    /// Through once when Feather starts or the theme is chosen, then quiet.
+    Once,
+    /// Over and over.
+    Loop,
+    /// Not unless the user picks Once or Loop in Settings.
+    Off,
+}
+
+/// A theme's sound, as `[sound]` in the manifest describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sound {
+    pub file: SoundFile,
+    pub play: Play,
+    /// From 0 to 1, multiplied by the user's own volume.
+    pub volume: f32,
+    /// Seconds to rise from silence when it starts (or comes back).
+    pub fade_in: f32,
+    /// Seconds to fall to silence at its end, or when it is stopped.
+    pub fade_out: f32,
+    /// Seconds to wait before it starts.
+    pub delay: f32,
+    /// A loop goes quiet while Feather isn't the active window (or is
+    /// minimised), and carries on where it was when it is again.
+    pub pause_unfocused: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SoundKind {
+    Ogg,
+    Wav,
+    Mp3,
+    Flac,
+}
+
+impl SoundKind {
+    /// The file extension, as a hint for the decoder.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Ogg => "ogg",
+            Self::Wav => "wav",
+            Self::Mp3 => "mp3",
+            Self::Flac => "flac",
+        }
+    }
+}
+
+/// A sound file in a theme's folder, checked like an [`ImageFile`]: really
+/// inside the folder, a regular file, within [`MAX_SOUND_BYTES`], and one
+/// Feather can decode.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SoundFile {
+    /// The themes folder, and the path from there. Read only through
+    /// [`crate::safe_fs::open_inside`].
+    pub root: PathBuf,
+    pub relative: PathBuf,
+    pub path: PathBuf,
+    pub kind: SoundKind,
+    /// Size and modification time, so an edited sound is played again.
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+}
+
 /// Something wrong with a theme folder, for Settings to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
@@ -230,7 +306,7 @@ pub struct Problem {
 pub enum Severity {
     /// The theme couldn't be loaded at all.
     NotLoaded,
-    /// The theme loaded, but a picture it names couldn't be used.
+    /// The theme loaded, but a picture or sound it names couldn't be used.
     Broken,
     /// The theme loaded as asked, but something in it deserves a look.
     Warning,
@@ -240,14 +316,15 @@ pub enum Severity {
 #[derive(Debug)]
 pub struct Parsed {
     pub theme: FileTheme,
-    /// Pictures that couldn't be used. The theme works without them.
+    /// Pictures and sounds that couldn't be used. The theme works without
+    /// them.
     pub broken: Vec<String>,
     pub warnings: Vec<String>,
 }
 
 // ── Reading a manifest ─────────────────────────────────────────────────────
 
-const TOP_KEYS: [&str; 8] = [
+const TOP_KEYS: [&str; 9] = [
     "name",
     "description",
     "author",
@@ -256,6 +333,7 @@ const TOP_KEYS: [&str; 8] = [
     "background",
     "character",
     "panels",
+    "sound",
 ];
 const BACKGROUND_KEYS: [&str; 8] = [
     "type",
@@ -269,6 +347,15 @@ const BACKGROUND_KEYS: [&str; 8] = [
 ];
 const CHARACTER_KEYS: [&str; 4] = ["image", "position", "height", "opacity"];
 const PANEL_KEYS: [&str; 1] = ["opacity"];
+const SOUND_KEYS: [&str; 7] = [
+    "file",
+    "play",
+    "volume",
+    "fade_in",
+    "fade_out",
+    "delay",
+    "pause_unfocused",
+];
 
 /// Where a setting is, the way the manifest spells it.
 fn place(section: &str, key: &str) -> String {
@@ -619,6 +706,49 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
             Err(e) => broken.push(e),
         }
     }
+    let mut sound = None;
+    if let Some(table) = table(&root, "sound")? {
+        let mut section = Section::new("sound", table, &SOUND_KEYS, &mut warnings);
+        let file = section.text("file")?.ok_or_else(|| {
+            "`[sound] file` is missing. Name a sound in the theme's folder, like              file = \"water.ogg\", or remove the [sound] section."
+                .to_owned()
+        })?;
+        let play = section
+            .choice(
+                "play",
+                &[
+                    ("once", Play::Once),
+                    ("loop", Play::Loop),
+                    ("off", Play::Off),
+                ],
+            )?
+            .unwrap_or(Play::Once);
+        let volume = section.number("volume", 0.0..=1.0)?.unwrap_or(1.0);
+        let fade_in = section.number("fade_in", 0.0..=MAX_FADE)?.unwrap_or(0.0);
+        let fade_out = section.number("fade_out", 0.0..=MAX_FADE)?.unwrap_or(0.0);
+        let delay = section.number("delay", 0.0..=MAX_DELAY)?.unwrap_or(0.0);
+        let pause_unfocused = section.flag("pause_unfocused")?;
+        if play == Play::Once && pause_unfocused.is_some() {
+            section.warnings.push(format!(
+                "{} is ignored: a sound played once always plays to its end. It applies to                  play = \"loop\".",
+                place("sound", "pause_unfocused")
+            ));
+        }
+        match sound_file(dir, &file) {
+            Ok(file) => {
+                sound = Some(Sound {
+                    file,
+                    play,
+                    volume,
+                    fade_in,
+                    fade_out,
+                    delay,
+                    pause_unfocused: pause_unfocused.unwrap_or(true),
+                });
+            }
+            Err(e) => broken.push(e),
+        }
+    }
     if !visuals.is_visible() {
         // Nothing behind them, so nothing to see through to.
         visuals.panel_opacity = 1.0;
@@ -634,6 +764,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
             dark,
             light,
             visuals,
+            sound,
         },
         broken,
         warnings,
@@ -644,13 +775,43 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
 /// or in one folder inside it. Watching covers exactly that much.
 pub const MAX_PICTURE_DEPTH: usize = 2;
 
-/// Checks a picture a manifest names: really inside the theme's folder (no
-/// links), a regular file of a kind Feather draws, and within the limits.
-fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile, String> {
-    let shown = format!("{setting} \"{name}\"");
+/// The words a message about a file in a theme's folder uses.
+struct FileWords {
+    /// "pictures", "sounds".
+    plural: &'static str,
+    /// A file name, and one in a folder inside the theme's, to show.
+    example: &'static str,
+    nested: &'static str,
+}
+
+const PICTURE: FileWords = FileWords {
+    plural: "pictures",
+    example: "background.png",
+    nested: "pictures/background.png",
+};
+const SOUND: FileWords = FileWords {
+    plural: "sounds",
+    example: "water.ogg",
+    nested: "sounds/water.ogg",
+};
+
+/// A name a manifest gives for a file in the theme's folder, checked to be
+/// plain names no deeper than [`MAX_PICTURE_DEPTH`]. Returns the theme's
+/// folder and the path inside it.
+fn relative_name<'a>(
+    dir: Option<&'a Path>,
+    name: &str,
+    shown: &str,
+    words: &FileWords,
+) -> Result<(&'a Path, PathBuf), String> {
+    let FileWords {
+        plural,
+        example,
+        nested,
+    } = words;
     let Some(dir) = dir else {
         return Err(format!(
-            "{shown}: this theme has no folder to find pictures in."
+            "{shown}: this theme has no folder to find {plural} in."
         ));
     };
     let mut relative = PathBuf::new();
@@ -660,8 +821,7 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
             Component::CurDir => {}
             _ => {
                 return Err(format!(
-                    "{shown}: give the name of a file in the theme's folder, like \
-                     \"background.png\". Paths can't start at the drive or go up with \"..\"."
+                    "{shown}: give the name of a file in the theme's folder, like                      \"{example}\". Paths can't start at the drive or go up with \"..\"."
                 ));
             }
         }
@@ -669,20 +829,46 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
     let depth = relative.components().count();
     if depth == 0 {
         return Err(format!(
-            "{shown}: give the name of a file in the theme's folder, like \"background.png\"."
+            "{shown}: give the name of a file in the theme's folder, like \"{example}\"."
         ));
     }
     if depth > MAX_PICTURE_DEPTH {
         return Err(format!(
-            "{shown}: pictures go in the theme's folder or in one folder inside it, like \
-             \"pictures/background.png\"."
+            "{shown}: {plural} go in the theme's folder or in one folder inside it, like              \"{nested}\"."
         ));
     }
-    let extension = relative
+    Ok((dir, relative))
+}
+
+fn extension(relative: &Path) -> String {
+    relative
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let kind = match extension.as_str() {
+        .unwrap_or_default()
+}
+
+/// Opens a file in a theme's folder the safe way. Returns the themes folder,
+/// the path from it, the file and its size.
+fn open_in_theme(
+    dir: &Path,
+    relative: &Path,
+    shown: &str,
+) -> Result<(PathBuf, PathBuf, fs::File, u64), String> {
+    let (Some(root), Some(folder)) = (dir.parent(), dir.file_name()) else {
+        return Err(format!("{shown}: the theme's folder can't be found."));
+    };
+    let from_root = Path::new(folder).join(relative);
+    let (file, len) =
+        safe_fs::open_inside(root, &from_root).map_err(|e| format!("{shown} {e}."))?;
+    Ok((root.to_owned(), from_root, file, len))
+}
+
+/// Checks a picture a manifest names: really inside the theme's folder (no
+/// links), a regular file of a kind Feather draws, and within the limits.
+fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile, String> {
+    let shown = format!("{setting} \"{name}\"");
+    let (dir, relative) = relative_name(dir, name, &shown, &PICTURE)?;
+    let kind = match extension(&relative).as_str() {
         "svg" => ImageKind::Svg,
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => ImageKind::Raster,
         _ => {
@@ -691,12 +877,7 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
             ));
         }
     };
-    let (Some(root), Some(folder)) = (dir.parent(), dir.file_name()) else {
-        return Err(format!("{shown}: the theme's folder can't be found."));
-    };
-    let from_root = Path::new(folder).join(&relative);
-    let (file, len) =
-        safe_fs::open_inside(root, &from_root).map_err(|e| format!("{shown} {e}."))?;
+    let (root, from_root, file, len) = open_in_theme(dir, &relative, &shown)?;
     let limit = match kind {
         ImageKind::Svg => MAX_SVG_BYTES,
         ImageKind::Raster => MAX_IMAGE_BYTES,
@@ -734,7 +915,44 @@ fn image_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<ImageFile
         }
     }
     Ok(ImageFile {
-        root: root.to_owned(),
+        root,
+        path: dir.join(&relative),
+        relative: from_root,
+        kind,
+        len,
+        modified,
+    })
+}
+
+/// Checks a sound a manifest names, as [`image_file`] does a picture, and
+/// that it starts like a sound Feather can play (only the start is read).
+fn sound_file(dir: Option<&Path>, name: &str) -> Result<SoundFile, String> {
+    let shown = format!("[sound] file \"{name}\"");
+    let (dir, relative) = relative_name(dir, name, &shown, &SOUND)?;
+    let kind = match extension(&relative).as_str() {
+        "ogg" | "oga" => SoundKind::Ogg,
+        "wav" => SoundKind::Wav,
+        "mp3" => SoundKind::Mp3,
+        "flac" => SoundKind::Flac,
+        _ => {
+            return Err(format!(
+                "{shown} isn't a kind of sound Feather can play. Use Ogg Vorbis (.ogg), WAV,                  MP3 or FLAC."
+            ));
+        }
+    };
+    let (root, from_root, file, len) = open_in_theme(dir, &relative, &shown)?;
+    if len > MAX_SOUND_BYTES {
+        return Err(format!(
+            "{shown} is {}; sound files can be up to {}. A short loop is plenty.",
+            megabytes(len),
+            megabytes(MAX_SOUND_BYTES)
+        ));
+    }
+    let modified = file.metadata().ok().and_then(|m| m.modified().ok());
+    crate::sound::probe(file, len, kind)
+        .map_err(|e| format!("{shown} couldn't be read as a sound: {e}."))?;
+    Ok(SoundFile {
+        root,
         path: dir.join(&relative),
         relative: from_root,
         kind,
@@ -761,6 +979,7 @@ pub fn bundled() -> &'static FileTheme {
             dark: themes::FEATHER_DARK,
             light: themes::FEATHER_LIGHT,
             visuals: Visuals::NONE,
+            sound: None,
         },
     })
 }
@@ -1361,6 +1580,199 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A theme folder with `manifest` and a second and a half of silence as
+    /// water.wav.
+    fn sound_theme(name: &str, manifest: &str) -> (PathBuf, Parsed) {
+        let dir = temp_dir(name);
+        let theme = dir.join("sea");
+        fs::create_dir_all(theme.join("sounds")).unwrap();
+        fs::write(
+            theme.join("water.wav"),
+            crate::sound::tests::silent_wav(1.5),
+        )
+        .unwrap();
+        let parsed = parse(&format!("{MINIMAL}{manifest}"), "file:sea", Some(&theme));
+        (dir, parsed.unwrap())
+    }
+
+    #[test]
+    fn a_sound_is_read_with_its_defaults() {
+        let (dir, parsed) = sound_theme("sound-defaults", "[sound]\nfile = \"water.wav\"\n");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert!(parsed.broken.is_empty(), "{:?}", parsed.broken);
+        let sound = parsed.theme.sound.unwrap();
+        assert_eq!(sound.play, Play::Once);
+        assert_eq!(sound.volume, 1.0);
+        assert_eq!(
+            (sound.fade_in, sound.fade_out, sound.delay),
+            (0.0, 0.0, 0.0)
+        );
+        assert!(sound.pause_unfocused);
+        assert_eq!(sound.file.kind, SoundKind::Wav);
+        assert_eq!(sound.file.relative, Path::new("sea").join("water.wav"));
+        // No sound section, no sound.
+        assert!(parse_ok(MINIMAL).theme.sound.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_sound_setting_is_read() {
+        let (dir, parsed) = sound_theme(
+            "sound-all",
+            "[sound]\nfile = \"./water.wav\"\nplay = \"Loop\"\nvolume = 0.4\nfade_in = 2\n\
+             fade_out = 1.5\ndelay = 0.5\npause_unfocused = false\n",
+        );
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let sound = parsed.theme.sound.unwrap();
+        assert_eq!(sound.play, Play::Loop);
+        assert_eq!(sound.volume, 0.4);
+        assert_eq!(
+            (sound.fade_in, sound.fade_out, sound.delay),
+            (2.0, 1.5, 0.5)
+        );
+        assert!(!sound.pause_unfocused);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sound_mistakes_are_reported_not_crashed_on() {
+        // Wrong shapes stop the theme loading, with where and what.
+        let missing = parse_err(&format!("{MINIMAL}[sound]\nplay = \"loop\"\n"));
+        assert!(missing.contains("`[sound] file` is missing"), "{missing}");
+        let (dir, _) = sound_theme("sound-mistakes", "");
+        let theme = dir.join("sea");
+        let err = parse(
+            &format!("{MINIMAL}[sound]\nfile = \"water.wav\"\nplay = \"twice\"\n"),
+            "file:sea",
+            Some(&theme),
+        )
+        .unwrap_err();
+        assert!(err.contains("\"once\", \"loop\", \"off\""), "{err}");
+        let err = parse(
+            &format!("{MINIMAL}[sound]\nfile = \"water.wav\"\nvolume = \"loud\"\n"),
+            "file:sea",
+            Some(&theme),
+        )
+        .unwrap_err();
+        assert!(err.contains("`[sound] volume` should be a number"), "{err}");
+        let err = parse(
+            &format!("sound = \"water.wav\"\n{MINIMAL}"),
+            "file:sea",
+            Some(&theme),
+        )
+        .unwrap_err();
+        assert!(err.contains("`sound` should be a section"), "{err}");
+
+        // Odd values and unknown keys are warned about.
+        let parsed = parse(
+            &format!(
+                "{MINIMAL}[sound]\nfile = \"water.wav\"\nvolume = 3\nfade_in = 99\n\
+                 pause_unfocused = true\nrepeat = 2\n"
+            ),
+            "file:sea",
+            Some(&theme),
+        )
+        .unwrap();
+        let warnings = parsed.warnings.join("\n");
+        assert!(warnings.contains("`[sound] volume` is 3"), "{warnings}");
+        assert!(warnings.contains("`[sound] fade_in` is 99"), "{warnings}");
+        assert!(
+            warnings.contains("`[sound] pause_unfocused` is ignored"),
+            "{warnings}"
+        );
+        assert!(
+            warnings.contains("`[sound] repeat` isn't a setting"),
+            "{warnings}"
+        );
+        let sound = parsed.theme.sound.unwrap();
+        assert_eq!((sound.volume, sound.fade_in), (1.0, MAX_FADE));
+
+        // A file that can't be used: the theme still loads, without sound.
+        fs::write(theme.join("noise.ogg"), vec![7u8; 4096]).unwrap();
+        fs::write(theme.join("tune.mid"), b"MThd").unwrap();
+        for (file, expected) in [
+            ("../water.wav", "can't start at the drive or go up"),
+            (
+                "a/b/water.wav",
+                "sounds go in the theme's folder or in one folder inside it",
+            ),
+            ("tune.mid", "isn't a kind of sound Feather can play"),
+            ("gone.ogg", "isn't in the theme's folder"),
+            ("noise.ogg", "couldn't be read as a sound"),
+        ] {
+            let parsed = parse(
+                &format!("{MINIMAL}[sound]\nfile = \"{file}\"\n"),
+                "file:sea",
+                Some(&theme),
+            )
+            .unwrap();
+            assert!(parsed.theme.sound.is_none(), "{file}");
+            assert!(
+                parsed.broken[0].contains(expected),
+                "{file}: {:?}",
+                parsed.broken
+            );
+        }
+        // Without a folder (the bundled theme) there is nowhere to find one.
+        let parsed = parse_ok(&format!("{MINIMAL}[sound]\nfile = \"water.wav\"\n"));
+        assert!(
+            parsed.broken[0].contains("no folder to find sounds in"),
+            "{:?}",
+            parsed.broken
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_sounds_are_refused() {
+        let (dir, _) = sound_theme("sound-big", "");
+        let theme = dir.join("sea");
+        let big = fs::File::create(theme.join("big.wav")).unwrap();
+        big.set_len(MAX_SOUND_BYTES + 1).unwrap();
+        drop(big);
+        let parsed = parse(
+            &format!("{MINIMAL}[sound]\nfile = \"big.wav\"\n"),
+            "file:sea",
+            Some(&theme),
+        )
+        .unwrap();
+        assert!(
+            parsed.broken[0].contains("sound files can be up to 10.0 MB"),
+            "{:?}",
+            parsed.broken
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Editing the sound (or the file) is seen by the folder watcher, so it
+    /// is picked up without a restart.
+    #[test]
+    fn an_edited_sound_is_noticed() {
+        let (dir, _) = sound_theme("sound-edit", "");
+        let theme = dir.join("sea");
+        fs::write(
+            theme.join(MANIFEST),
+            format!("{MINIMAL}[sound]\nfile = \"sounds/water.wav\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            theme.join("sounds").join("water.wav"),
+            crate::sound::tests::silent_wav(1.0),
+        )
+        .unwrap();
+        let before = fingerprint(&dir);
+        let first = scan(&dir).themes[0].sound.clone().unwrap();
+        fs::write(
+            theme.join("sounds").join("water.wav"),
+            crate::sound::tests::silent_wav(2.0),
+        )
+        .unwrap();
+        assert_ne!(fingerprint(&dir), before);
+        let second = scan(&dir).themes[0].sound.clone().unwrap();
+        assert_ne!(first.file, second.file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn oversized_pictures_are_refused() {
         let dir = temp_dir("big");
@@ -1764,6 +2176,7 @@ mod tests {
             .chain(&BACKGROUND_KEYS)
             .chain(&CHARACTER_KEYS)
             .chain(&PANEL_KEYS)
+            .chain(&SOUND_KEYS)
             .chain(&SEED_COLORS)
             .chain(&["radius"]);
         for key in keys {
@@ -1771,12 +2184,15 @@ mod tests {
                 || AGENT_PROMPT.contains(&format!("[{key}]"));
             assert!(described, "{key} isn't described");
         }
-        for limit in ["20 MB", "5 MB", "8192", "3840", "2048", "0.85", "0.15"] {
+        for limit in [
+            "20 MB", "5 MB", "10 MB", "8192", "3840", "2048", "0.85", "0.15",
+        ] {
             assert!(AGENT_PROMPT.contains(limit), "{limit}");
         }
         assert_eq!(MAX_IMAGE_SIDE, 8192);
         assert_eq!(MAX_IMAGE_BYTES, 20 * 1024 * 1024);
         assert_eq!(MAX_SVG_BYTES, 5 * 1024 * 1024);
+        assert_eq!(MAX_SOUND_BYTES, 10 * 1024 * 1024);
     }
 
     /// The agent skill on this computer, if there is one, is the prompt with

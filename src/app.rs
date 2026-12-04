@@ -977,6 +977,8 @@ pub struct App {
     pub themes: crate::theme_files::Library,
     /// Draws a theme's background behind the panels.
     pub backdrop: crate::backdrop::Backdrop,
+    /// Plays a theme's sound, if theme sounds are on.
+    sound: crate::sound::Player,
     pub repo: Option<Repo>,
     pub toast: Option<Toast>,
     pub markdown: CommonMarkCache,
@@ -1022,6 +1024,7 @@ impl App {
             theme_import: None,
             themes,
             backdrop: crate::backdrop::Backdrop::new(),
+            sound: crate::sound::Player::new(),
             repo: None,
             toast: None,
             markdown: CommonMarkCache::default(),
@@ -1686,6 +1689,12 @@ impl eframe::App for App {
         let file_theme = self.themes.find(&self.settings.theme_name);
         self.backdrop
             .prepare(&ctx, file_theme, self.settings.showcase);
+        let in_use = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        self.sound.update(
+            file_theme.and_then(|t| t.sound.as_ref()),
+            &self.settings,
+            in_use,
+        );
 
         let mut cmds = Vec::new();
         self.tick(&ctx, &mut cmds);

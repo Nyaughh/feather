@@ -17,6 +17,7 @@ mod paths;
 mod safe_fs;
 mod settings;
 mod shell_command;
+mod sound;
 mod store;
 mod terminal;
 mod theme;

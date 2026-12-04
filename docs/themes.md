@@ -2,7 +2,8 @@
 
 A Feather theme can be a folder of files: a `theme.toml` that gives its colours,
 and, if you like, a background picture (or Feather's animated water), your
-own character picture in front of it, and how see-through the panels are. Feather watches the
+own character picture in front of it, how see-through the panels are, and a
+sound to play (only if you turn theme sounds on). Feather watches the
 themes folder, so a theme appears in **Settings > Appearance** as soon as it's
 saved, and changes to it show up a moment later in every open window.
 
@@ -194,6 +195,38 @@ character is shrunk, keeping its shape, to half the window's width. It stands
 Menus, popups and dialogs are always solid. Over water, the panels act as
 frosted glass: the ripples and bubbles behind them are softened.
 
+### `[sound]`
+
+A sound the theme plays: a gentle chime when Feather starts, say, or
+water lapping in a loop. **Nothing plays unless the person turns on Settings >
+Appearance > Theme sounds**, which is off to begin with; there they also set
+the volume and can choose Once or Loop over what the theme says. Feather's
+own themes have no sound.
+
+| Key               | Type                                     | Default   | Meaning |
+|-------------------|------------------------------------------|-----------|---------|
+| `file`            | text: a file in the theme's folder       | required  | Ogg Vorbis (`.ogg`), WAV, MP3 or FLAC, at most 10 MB. |
+| `play`            | `"once"`, `"loop"` or `"off"`            | `"once"`  | `"once"` plays it through when Feather starts and when the theme is chosen, then stops. `"loop"` repeats it with no gap. `"off"` plays nothing unless the person picks Once or Loop in Settings. |
+| `volume`          | number, 0 to 1                           | `1`       | Multiplied by the volume in Settings. |
+| `fade_in`         | number of seconds, 0 to 30               | `0`       | How long it takes to rise from silence when it starts (and when a loop comes back). |
+| `fade_out`        | number of seconds, 0 to 30               | `0`       | How long it takes to fall to silence: at the end of a sound played once, and when a sound is stopped or a loop pauses. |
+| `delay`           | number of seconds, 0 to 60               | `0`       | How long to wait before it starts. |
+| `pause_unfocused` | `true` or `false`                        | `true`    | For a loop: go quiet while Feather isn't the window you're using (or is minimised), and carry on where it was when it is again. A sound played once always plays to its end. |
+
+Even with no fades, starting and stopping take a twentieth of a second, so
+they never click.
+
+With several Feather windows open, only one plays at a time. A sound played
+once plays when the first window opens, not when more do, and when the theme
+is chosen or its sound changes in the window you're using. A loop plays in the
+window you're using (or, with `pause_unfocused = false`, in one window, even
+in the background). If the computer has no sound device, Feather says so once
+in its log and carries on silently.
+
+Edits to `[sound]` or to the sound file apply as soon as they're saved, like
+the rest of the theme: a loop starts again with the new sound, and a sound
+played once plays again if Feather is the window you're using.
+
 ## Showcase
 
 **Settings > Appearance > Showcase** makes the panels nearly clear (12% solid)
@@ -256,8 +289,8 @@ files** box, by folder:
   `panel` or `text`, a colour Feather can't read, a value of the wrong type).
   The message says which line or setting. If the theme loaded before, Feather
   keeps showing that version until the file is fixed.
-- **picture**: a picture is missing, too big, or can't be read. The theme loads
-  without it.
+- **file**: a picture or sound is missing, too big, or can't be read. The
+  theme loads without it.
 - **check**: the theme loaded, but something deserves a look: a setting
   Feather doesn't know (a typo?), a number outside its range (Feather uses the
   nearest allowed value), or text that's hard to read on its panel.

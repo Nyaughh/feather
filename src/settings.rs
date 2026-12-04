@@ -69,6 +69,18 @@ pub enum TerminalDock {
     Right,
 }
 
+/// How a theme's sound plays, if theme sounds are on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SoundPlay {
+    /// As the theme says in its `[sound]` section.
+    #[default]
+    Theme,
+    /// Through once when Feather starts or the theme is chosen.
+    Once,
+    /// Over and over.
+    Loop,
+}
+
 /// A theme the user imported, kept as the CSS it came from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CustomTheme {
@@ -86,6 +98,8 @@ impl CustomTheme {
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=20.0;
 pub const ZOOM_LEVELS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
 pub const TAB_SIZES: [u8; 3] = [2, 4, 8];
+/// Theme sound volume moves in steps of this much.
+pub const VOLUME_STEP: f32 = 0.1;
 /// How many recently opened folders are remembered.
 pub const MAX_RECENT: usize = 8;
 
@@ -105,6 +119,12 @@ pub struct Settings {
     /// Makes the panels nearly clear, to show off a theme's background.
     /// They never get clearer than keeps text readable.
     pub showcase: bool,
+    /// Play the sound a theme comes with. Off unless the user turns it on.
+    pub theme_sounds: bool,
+    /// From 0 to 1; multiplies the theme's own volume.
+    pub sound_volume: f32,
+    /// Once, loop, or as the theme says.
+    pub sound_play: SoundPlay,
     /// Scale of the whole interface.
     pub zoom: f32,
 
@@ -150,6 +170,9 @@ impl Default for Settings {
             custom_themes: Vec::new(),
             accent: Accent::Theme,
             showcase: false,
+            theme_sounds: false,
+            sound_volume: 0.5,
+            sound_play: SoundPlay::Theme,
             zoom: 1.0,
             font_size: 12.5,
             line_wrap: false,
@@ -189,6 +212,12 @@ impl Settings {
         if !TAB_SIZES.contains(&self.tab_size) {
             self.tab_size = 4;
         }
+        self.sound_volume = if self.sound_volume.is_finite() {
+            // On a step, so the stepper shows whole percentages.
+            ((self.sound_volume.clamp(0.0, 1.0) / VOLUME_STEP).round() * VOLUME_STEP).min(1.0)
+        } else {
+            0.5
+        };
     }
 }
 
@@ -218,6 +247,9 @@ mod tests {
         assert_eq!(settings.accent, Accent::Violet);
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert!(!settings.showcase);
+        // Nobody gets sound they didn't ask for.
+        assert!(!settings.theme_sounds);
+        assert_eq!(settings.sound_play, SoundPlay::Theme);
         // And a theme from a file is remembered like any other.
         let mut settings = settings;
         settings.theme_name = "file:night-harbour".to_owned();
@@ -225,5 +257,23 @@ mod tests {
         let again: Settings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(again, settings);
+    }
+
+    #[test]
+    fn sound_settings_round_trip_and_stay_in_range() {
+        let mut settings = Settings {
+            theme_sounds: true,
+            sound_volume: 0.7,
+            sound_play: SoundPlay::Loop,
+            ..Settings::default()
+        };
+        let again: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(again, settings);
+        for (saved, expected) in [(3.0, 1.0), (-1.0, 0.0), (0.33, 0.3), (f32::NAN, 0.5)] {
+            settings.sound_volume = saved;
+            settings.sanitize();
+            assert!((settings.sound_volume - expected).abs() < 1e-6, "{saved}");
+        }
     }
 }

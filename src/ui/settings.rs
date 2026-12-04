@@ -7,7 +7,9 @@ use eframe::egui::{
 
 use super::widgets::{ButtonKind, button, icon_button, popup_frame, segmented};
 use crate::app::Cmd;
-use crate::settings::{Accent, FONT_SIZES, Settings, TAB_SIZES, ThemeChoice, ZOOM_LEVELS};
+use crate::settings::{
+    Accent, FONT_SIZES, Settings, SoundPlay, TAB_SIZES, ThemeChoice, VOLUME_STEP, ZOOM_LEVELS,
+};
 use crate::theme::{self, icon};
 use crate::theme_files::{Background, Library, Severity};
 use crate::themes;
@@ -130,6 +132,7 @@ fn body(
         },
         |ui| toggle(ui, "showcase", &mut settings.showcase),
     );
+    sound_rows(ui, settings, themes.library);
     row(
         ui,
         "Interface size",
@@ -460,6 +463,53 @@ fn stepper(
         }
     }
     step
+}
+
+/// Theme sounds: off unless turned on, and then how loud and how they play.
+fn sound_rows(ui: &mut Ui, settings: &mut Settings, library: &Library) {
+    let has_sound = library
+        .find(&settings.theme_name)
+        .is_some_and(|t| t.sound.is_some());
+    row(
+        ui,
+        "Theme sounds",
+        if has_sound {
+            "Play the sound this theme comes with."
+        } else {
+            "Play the sound a theme comes with. This theme has none."
+        },
+        |ui| toggle(ui, "theme_sounds", &mut settings.theme_sounds),
+    );
+    if !settings.theme_sounds {
+        return;
+    }
+    row(ui, "Sound volume", "", |ui| {
+        let steps = (settings.sound_volume / VOLUME_STEP).round() as i32;
+        let label = format!("{}%", steps * 10);
+        if let Some(step) = stepper(ui, "sound_volume", &label, steps > 0, steps < 10) {
+            settings.sound_volume = ((steps + step) as f32 * VOLUME_STEP).clamp(0.0, 1.0);
+        }
+    });
+    row(
+        ui,
+        "Play sound",
+        "Once plays it through when Feather starts or you pick the theme. Loop repeats it          while Feather is the window you're using.",
+        |ui| {
+            let choices = [SoundPlay::Theme, SoundPlay::Once, SoundPlay::Loop];
+            let selected = choices
+                .iter()
+                .position(|c| *c == settings.sound_play)
+                .unwrap_or(0);
+            if let Some(i) = segmented(
+                ui,
+                Id::unique("sound_play"),
+                &["Theme's", "Once", "Loop"],
+                selected,
+            ) {
+                settings.sound_play = choices[i];
+            }
+        },
+    );
 }
 
 /// Like [`row`], but with the swatches on their own line under the text: there
@@ -823,7 +873,8 @@ fn theme_problems(ui: &mut Ui, themes: &Themes<'_>) {
             for problem in problems.iter().take(30) {
                 let (color, what) = match problem.severity {
                     Severity::NotLoaded => (theme::red(), "not loaded"),
-                    Severity::Broken => (theme::red(), "picture"),
+                    // A picture or a sound it names.
+                    Severity::Broken => (theme::red(), "file"),
                     Severity::Warning => (theme::yellow(), "check"),
                 };
                 line(

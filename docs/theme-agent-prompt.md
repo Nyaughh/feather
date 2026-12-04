@@ -6,7 +6,7 @@ in), for the person you're helping. They are complete: you need nothing else,
 no install, and no access to Feather's source.
 
 A Feather theme is a **folder** containing a file called **`theme.toml`** and
-any pictures it names. Feather watches its themes folder while it runs: a new
+any pictures (and sound) it names. Feather watches its themes folder while it runs: a new
 or edited theme appears in **Settings > Appearance** within about a second, in
 every open Feather window. Nobody needs to restart Feather.
 
@@ -26,6 +26,8 @@ every open Feather window. Nobody needs to restart Feather.
   you to. Without a picture, leave `[character]` out and use the water or
   colours alone; they look complete without one. Don't fetch images from the
   web.
+- The same goes for sound: add a `[sound]` section only with a sound file the
+  person gives you. Don't make, synthesise, generate or download sounds.
 - A picture you're given or asked to make must follow "Pictures" below. Don't
   create symbolic links or shortcuts in the theme folder.
 - If the person's request is unclear (which mode, which colours, what
@@ -203,10 +205,35 @@ strong as that part needs, so `text` reaches 4.5:1 and `text_secondary` 3:1
 everywhere. Text on buttons, fields and dialogs is on something solid and
 gets none.
 
+### `[sound]` (optional)
+
+A sound the theme plays. **Only add this section when the person gives you a
+sound file** (that they have the right to use) or asks for one they name.
+Don't make, synthesise or generate sounds, and don't fetch them from the web.
+Nothing plays unless the person turns on **Settings > Appearance > Theme
+sounds**, which is off to begin with; there they also set the volume and can
+pick Once or Loop over what the theme says.
+
+| Key | Type | Default | Notes |
+|-----|------|---------|-------|
+| `file` | text: a file in the theme's folder | required in this section | Ogg Vorbis (`.ogg`), WAV, MP3 or FLAC, at most 10 MB, in the folder or one folder inside it, like the pictures |
+| `play` | `"once"`, `"loop"` or `"off"` | `"once"` | `"once"`: through once when Feather starts and when the theme is chosen, then quiet. `"loop"`: over and over, with no gap. `"off"`: not unless the person picks Once or Loop in Settings |
+| `volume` | number, 0 to 1 | `1` | Multiplied by the person's volume in Settings |
+| `fade_in` | seconds, 0 to 30 | `0` | Rising from silence when it starts, and when a loop comes back |
+| `fade_out` | seconds, 0 to 30 | `0` | Falling to silence at the end of a sound played once, and when it is stopped or a loop pauses |
+| `delay` | seconds, 0 to 60 | `0` | Wait before it starts |
+| `pause_unfocused` | `true` or `false` | `true` | For a loop: quiet while Feather isn't the window in use (or is minimised), carrying on where it was after. A sound played once always plays to its end, so leave this out for `"once"` |
+
+For an ambient loop, `play = "loop"`, `volume = 0.4`, `fade_in = 2` and
+`fade_out = 1` are gentle. With several Feather windows open only one plays
+at a time, and a sound played once plays when the first window opens, not
+each one. A file Feather can't use is reported (see "Checking it loaded") and
+the theme loads without its sound.
+
 Numbers outside their range are brought into it, and keys Feather doesn't
 know are ignored; both are reported as warnings. A wrong type (a number in
-quotes, say), a colour Feather can't read, a `type`, `fit` or `position` that
-isn't one of the choices, or a missing `name`, `panel` or `text` stops the
+quotes, say), a colour Feather can't read, a `type`, `fit`, `position` or
+`play` that isn't one of the choices, a `[sound]` section without `file`, or a missing `name`, `panel` or `text` stops the
 theme from loading until it's fixed.
 
 ## Pictures
@@ -281,15 +308,15 @@ print(round(contrast("#f3eaff", "#1a1033"), 1))  # text on panel
      and column (`theme.toml line 4, column 9: ...`) or the setting
      (`` `[dark] panel` is "#12zz45", which isn't a color ... ``). If the
      theme loaded before, Feather keeps showing that version until it's fixed.
-   - **picture**: a picture is missing, too big or can't be read. The theme
-     loads without it.
+   - **file**: a picture or sound is missing, too big or can't be read. The
+     theme loads without it.
    - **check**: the theme loaded, with a warning: a key Feather doesn't know
      (a typo?), a number outside its range, or text that's hard to read.
 3. If you can't see the screen, ask the person to read you what the Theme
    files box says. If you can run code, check the TOML parses (Python 3.11 or
    newer: `python -c "import tomllib, sys; tomllib.load(open(sys.argv[1], 'rb'))" theme.toml`),
    that `name` is there and each colour section has `panel` and `text`, and
-   that every picture it names is in the folder.
+   that every picture (and sound) it names is in the folder.
 
 ## A complete example
 

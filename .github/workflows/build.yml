@@ -33,6 +33,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Theme sounds play through ALSA (cpal), which links libasound.
+      - name: Sound library (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Test
         run: cargo test --locked
       - name: Build
