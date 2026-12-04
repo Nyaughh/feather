@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0
+
+- **Themes with a background**: a theme can now set a picture or Feather's animated water behind the window, add an optional character picture, and make the panels see-through. Pick one under **Settings > Theme**.
+- **Persona**: a new built-in theme inspired by [Kueori/Persona-Theme](https://github.com/Kueori/Persona-Theme): deep water with moving light, glassy panels and square corners. Text sits on soft strips where the water behind it is bright, so it stays easy to read. The water pauses when Feather isn't the active window.
+- **Showcase**: turn it on to fade the panels further and let the background show.
+- **Theme folders**: put a folder with a `theme.toml` (and any pictures) in Feather's themes folder and it shows up in Settings. Feather reloads it as you edit, and if a file has a mistake it says what and where instead of crashing. **Open themes folder** is in Settings. Importing tweakcn CSS still works.
+- **Copy for agents**: one button in Settings (and on the website) copies a complete prompt you can paste into Claude Code, Codex or any agent chat to have it make a Feather theme for you.
+- **Images load on Windows**: pictures in the file tree preview and in Markdown files, including relative paths, show up again.
+- Feather no longer saves a minimised or off-screen window position, so it always reopens where you can see it.
+- The Settings buttons under the theme list are the same width.
+- `FEATHER_DATA_DIR` lets you keep Feather's settings, themes and window state in a folder of your choice.
+
 ## 0.6.3
 
 - **Updates no longer give up on slow connections**: Feather used to stop a download after two minutes, so on a slow link to GitHub an update could sit on "Downloading and checking" and then fail. Now a download that keeps moving always finishes, and the update shows how far it has got ("Downloading: 4.2 of 16.7 MB (25%)"). If nothing arrives for 30 seconds it stops and says so, with how much came through. If you are on 0.6.2 or older and the update to this version fails, download it from the website once; updates after that use the new behaviour.
