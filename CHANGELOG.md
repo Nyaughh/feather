@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1
+
+- Select terminal output across multiple screens by dragging past an edge or using the scroll wheel. **Copy all output** copies the active pane’s retained history and visible text. Click an HTTP(S) or localhost link to open or copy it. Ctrl+C still interrupts the running command when the selection is empty.
+- **Run a terminal when Feather starts** in **Settings > Terminal** opens an interactive command once on launch. Choose the current project or a fixed folder and where to dock the panel. The feature is off by default.
+- Play or pause theme music from the title bar and see its level while it plays.
+- Themes can define separate hover, activation and back sounds. Persona includes three original cues and a full-width blue highlight with an offset lower edge. Turn on **Theme sounds** to hear them. To loop your own music with Persona, put a file named `persona-lobby.mp3` in the themes folder. Ogg, WAV and FLAC work with their corresponding extensions.
+
 ## 0.8.0
 
 - **Several repositories in one folder**: Feather finds Git repositories in subfolders, even when the folder itself isn't one, and lists them in the Git tab with each one's branch and number of changes. The Git tab follows the file you're editing, or you can pick a repository from the searchable list. File marks, blame and search come from the repository each file belongs to. Set how deep to look, or turn it off, in **Settings > Git**.
