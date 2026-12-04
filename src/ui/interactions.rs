@@ -138,6 +138,7 @@ mod tests {
             Startup {
                 target: None,
                 new_window: true,
+                user_launch: false,
                 error: None,
                 owns_window_state: false,
             },
