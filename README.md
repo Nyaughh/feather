@@ -1,13 +1,24 @@
 # Feather
 
-A fast, minimal desktop app for browsing a repository and handling everyday git.
+A fast, lightweight IDE: an editor, files, search and a terminal, with Git
+built in. Run Claude Code or Codex in the terminal beside your code, review what
+changed and commit it.
 
 **[feather.lh3k.dev](https://feather.lh3k.dev)** · **[Download](https://github.com/Nyaughh/feather/releases/latest)** for Windows, macOS and Linux
 
-![Feather showing a diff in its Git tab](site/shots/diff.webp)
+![Feather with a Rust file open and Claude Code running in the terminal on the right](site/shots/agent.webp)
 
-- **Files**: a lazy file tree with git status markers; a syntax-highlighted
-  editor, rendered Markdown, and image/SVG previews.
+- **Editor**: syntax-highlighted source you can type in and save, rendered
+  Markdown with a switch to the source, and image/SVG previews.
+- **Files**: a lazy file tree with git status markers. Changes made outside
+  Feather show up within a couple of seconds.
+- **Search**: text across the folder (every repository in it), find in the open
+  file, and quick open by file name.
+- **Terminal**: tabbed terminals in the project folder, inside the window, for
+  a shell, the dev server or an agent such as Claude Code or Codex (the Shell
+  setting can start one directly, e.g. `claude "fix the tests"`). Split a tab
+  to run shells side by side, and dock the panel at the bottom or on the right
+  from its `...` menu.
 - **Git**: staged and unstaged changes, per-file diffs, stage / unstage / discard,
   commit, amend and undo the last commit, stash, and pull / push / fetch. Recent
   history with a branch graph; click a commit to see what it changed.
@@ -18,25 +29,24 @@ A fast, minimal desktop app for browsing a repository and handling everyday git.
   the repository of the file in the editor. The file tree marks each file from
   the repository it belongs to. Turn it off or change the depth in
   **Settings > Git**.
-- **Branches and worktrees**: side by side at the bottom-left; click either to
-  switch, or type a new name in the branch picker to create one. Branches that
-  only exist on the remote are listed too, and Feather fetches every few minutes.
-- **Search**: text across the folder (every repository in it), find in the open
-  file, and quick open by file name.
-- **Terminal**: tabbed terminals in the repository folder, inside the window.
-  Split a tab to run shells side by side, and dock the panel at the bottom or
-  on the right from its `...` menu.
+- **Branches and worktrees**: side by side at the bottom-left, each with a search
+  field; click either to switch, or type a new name in the branch picker to
+  create one. Branches that only exist on the remote are listed too, and Feather
+  fetches every few minutes.
 - **Windows**: open as many windows as you like, each with its own folder, tabs,
   terminals and git view. The File menu at the top left opens a new window, a
   folder, a file or a recent folder, and Close Folder goes back to the home
-  screen and its list of recent folders.
+  screen and its list of recent folders. From a terminal, `feather .` opens the
+  folder you're in (see [The `feather` command](#the-feather-command)).
 - **Themes**: nine built in, each light and dark, and any tweakcn or shadcn/ui
   theme can be pasted in. Plus accent colour, font size, line wrap and indentation.
   A theme can also be a folder of files with a background picture or animated
-  water behind see-through panels; see [Theme files](#theme-files).
+  water behind see-through panels, and an optional sound; see
+  [Theme files](#theme-files).
 - **Blame**: who last changed the current line, beside the line and in the status
   bar. It can be turned off in Settings.
-- **Updates**: Feather checks for new releases and can install them itself.
+- **Updates**: Feather checks for new releases and can install them itself,
+  showing how far a download has got.
 
 Feather is written in Rust with [egui](https://github.com/emilk/egui). It ships as a
 single native binary, only repaints when something changes, and does all disk and
@@ -147,6 +157,10 @@ shows where these folders go. Feather notices new and changed themes while it
 runs, in every window, and lists anything wrong with them under the themes in
 Settings. The **Showcase** switch there makes the panels nearly clear to show a
 background off, while keeping text readable.
+
+A theme can also bring a sound (Ogg, WAV, MP3 or FLAC) that plays once at
+start or loops. Nothing plays unless **Settings > Appearance > Theme sounds**
+is on.
 
 Persona, one of the built-in themes, is written this way: deep-blue animated
 water behind navy glass, with square corners. Its look is inspired by
