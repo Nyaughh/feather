@@ -2055,13 +2055,72 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
+        // Each frame here moves egui's clock on by 1/60 s, and a popup fades
+        // in over a few of them: what is under it shows through until then.
+        let settle = |draw: &mut dyn FnMut() -> crate::offscreen::Frame| {
+            let mut frame = draw();
+            for _ in 0..30 {
+                frame = draw();
+            }
+            frame
+        };
+        // How far a patch of a popup is from the solid popup colour.
+        let off_solid = |frame: &crate::offscreen::Frame, rect: Rect| {
+            let (got, want) = (frame.average(rect), theme::bg_elevated());
+            [
+                got.r().abs_diff(want.r()),
+                got.g().abs_diff(want.g()),
+                got.b().abs_diff(want.b()),
+            ]
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+        };
+
+        // For comparison: the branch picker at the bottom, opened the same way.
+        let branch = pos2(w as f32 * 0.75, h as f32 - PAD - FOOTER_ROW / 2.0);
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![Event::PointerMoved(branch)], &mut repo, &mut cmds);
+        draw(vec![press(branch, true)], &mut repo, &mut cmds);
+        draw(vec![press(branch, false)], &mut repo, &mut cmds);
+        draw(Vec::new(), &mut repo, &mut cmds).snapshot("multi-repo-branch-list-opening");
+        let frame = settle(&mut || draw(Vec::new(), &mut repo, &mut cmds));
+        frame.snapshot("multi-repo-branch-list");
+        // Closed again by a click on empty space.
+        let away = pos2(w as f32 / 2.0, 300.0);
+        draw(vec![press(away, true)], &mut repo, &mut cmds);
+        draw(vec![press(away, false)], &mut repo, &mut cmds);
+        settle(&mut || draw(Vec::new(), &mut repo, &mut cmds));
+
         draw(vec![Event::PointerMoved(row)], &mut repo, &mut cmds);
         draw(vec![click(true)], &mut repo, &mut cmds);
         draw(vec![click(false)], &mut repo, &mut cmds);
-        // The search field takes the keyboard on the frame after it opens.
-        draw(Vec::new(), &mut repo, &mut cmds);
-        let frame = draw(Vec::new(), &mut repo, &mut cmds);
+        // Right after opening, mid fade: the changes list still shows through.
+        let opening = draw(Vec::new(), &mut repo, &mut cmds);
+        opening.snapshot("multi-repo-list-opening");
+        let frame = settle(&mut || draw(Vec::new(), &mut repo, &mut cmds));
         frame.snapshot("multi-repo-list");
+        // Right of the search field, over the changes list's heading and its
+        // buttons: once open, nothing of them shows through.
+        let field = Rect::from_min_max(
+            pos2(150.0, SWITCHER_HEIGHT + TABS_HEIGHT + FOOTER_ROW + 12.0),
+            pos2(280.0, SWITCHER_HEIGHT + TABS_HEIGHT + FOOTER_ROW + 30.0),
+        );
+        assert!(
+            off_solid(&opening, field) > off_solid(&frame, field),
+            "the popup is fading in on its first frame"
+        );
+        assert!(
+            off_solid(&frame, field) <= 2,
+            "the open popup is solid: {:?} vs {:?}",
+            frame.average(field),
+            theme::bg_elevated()
+        );
         draw(vec![Event::Text("core".to_owned())], &mut repo, &mut cmds);
         let frame = draw(Vec::new(), &mut repo, &mut cmds);
         frame.snapshot("multi-repo-list-filtered");
