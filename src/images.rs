@@ -1448,14 +1448,23 @@ mod tests {
     fn this_repositorys_readme_shows_its_screenshot() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
-        assert!(readme.contains("](site/shots/diff.webp)"));
+        let screenshot = readme
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("![")?
+                    .split_once("](")?
+                    .1
+                    .strip_suffix(')')
+            })
+            .find(|path| path.starts_with("site/shots/"))
+            .expect("the README should embed a site screenshot");
         let (ctx, loader) = headless();
         loader.set_repository(root, Some("Nyaughh/feather".to_owned()));
-        show_markdown(&ctx, &loader, root, &readme, &["site/shots/diff.webp"]);
+        show_markdown(&ctx, &loader, root, &readme, &[screenshot]);
         let rasters = loader.rasters.lock();
         let shot = rasters
             .iter()
-            .find(|(uri, _)| uri.ends_with("site/shots/diff.webp"))
+            .find(|(uri, _)| uri.ends_with(screenshot))
             .map(|(_, raster)| raster);
         match shot {
             Some(Raster::Ready(image)) => assert!(image.size[0] > 1000, "{:?}", image.size),
