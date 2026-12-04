@@ -3,7 +3,7 @@
 
 mod content;
 mod search;
-mod settings;
+pub mod settings;
 mod sidebar;
 mod terminal;
 pub mod titlebar;

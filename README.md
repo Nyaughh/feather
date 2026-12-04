@@ -130,6 +130,10 @@ FEATHER_DATA_DIR=/tmp/feather-try cargo run --release
 (On Windows, changing `APPDATA` isn't enough: Feather asks Windows where that
 folder is rather than reading the variable.)
 
+For test and screenshot runs, `FEATHER_DEMO_VIEW` opens views such as
+terminals, a search or Settings by themselves at startup, in a window that
+stays in the background: see [docs/demo-view.md](docs/demo-view.md).
+
 ## Theme files
 
 Besides the built-in themes and ones pasted in from tweakcn, a theme can be a

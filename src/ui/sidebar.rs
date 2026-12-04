@@ -1642,6 +1642,7 @@ fn worktree_picker(ui: &mut Ui, rect: Rect, repo: &mut Repo, cmds: &mut Vec<Cmd>
         &detail,
     )
     .on_hover_text("Switch worktree");
+    open_for_demo(ui, &response, repo, crate::demo::Picker::Worktree);
 
     if response.clicked() {
         // Let the search field take focus even when opened from the keyboard.
@@ -1724,6 +1725,7 @@ fn branch_picker(ui: &mut Ui, rect: Rect, repo: &mut Repo, cmds: &mut Vec<Cmd>) 
     let label = repo.status.branch_label();
     let response = footer_row(ui, rect, "branch", icon::GIT_BRANCH, &label, &detail)
         .on_hover_text("Switch branch");
+    open_for_demo(ui, &response, repo, crate::demo::Picker::Branch);
     if response.clicked() {
         // Make sure the list is current as it opens.
         cmds.push(Cmd::Refresh);
@@ -1788,6 +1790,14 @@ fn branch_picker(ui: &mut Ui, rect: Rect, repo: &mut Repo, cmds: &mut Vec<Cmd>) 
         && idle
     {
         cmds.push(Cmd::Act(action));
+    }
+}
+
+/// Opens the picker when `FEATHER_DEMO_VIEW` asked for it.
+fn open_for_demo(ui: &Ui, response: &Response, repo: &mut Repo, picker: crate::demo::Picker) {
+    if repo.open_picker == Some(picker) {
+        repo.open_picker = None;
+        Popup::open_id(ui.ctx(), Popup::default_response_id(response));
     }
 }
 

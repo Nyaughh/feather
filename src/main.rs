@@ -4,6 +4,7 @@
 mod app;
 mod backdrop;
 mod cli;
+mod demo;
 mod diff;
 mod document;
 mod git;
@@ -47,6 +48,7 @@ fn main() -> eframe::Result {
     };
 
     let from_shell = options.from_shell || cli::from_terminal();
+    let demo_run = demo::is_set();
     let mut error = None;
     let initial = match &options.path {
         None => None,
@@ -66,7 +68,10 @@ fn main() -> eframe::Result {
     };
 
     if !options.wait {
+        // A demo run opens its own window rather than bringing forward one
+        // that already shows the folder.
         if let Some(target) = &initial
+            && !demo_run
             && instance::hand_off(target, options.window)
         {
             return Ok(());
@@ -97,6 +102,9 @@ fn main() -> eframe::Result {
         target: initial,
         error,
         owns_window_state: store::claim_window_state(),
+        // Read here, in the process that runs the window, so anything
+        // skipped is reported once.
+        demo: demo::from_env(),
     })
 }
 
@@ -118,7 +126,14 @@ fn run(startup: app::Startup) -> eframe::Result {
     // eframe rewrites its saved state whole, so only one window keeps it.
     // The others start where the system puts them, rather than exactly on
     // top of that window, and never write it.
-    let owner = startup.owns_window_state;
+    // A demo run (see docs/demo-view.md) is for screenshots taken while
+    // someone may be using another program: it opens at the usual size, in
+    // the background, and leaves the saved window state alone.
+    let demo = startup.demo.is_some();
+    if demo {
+        viewport = viewport.with_active(false);
+    }
+    let owner = startup.owns_window_state && !demo;
     let saved_state = paths::data_dir().map(|dir| dir.join("app.ron"));
     if owner && let Some(path) = &saved_state {
         // Never reopen off-screen or tiny from a window closed while minimised.
@@ -133,6 +148,7 @@ fn run(startup: app::Startup) -> eframe::Result {
         } else {
             store::spare_window_state()
         },
+        event_loop_builder: background_launch(demo),
         ..Default::default()
     };
     eframe::run_native(
@@ -140,4 +156,24 @@ fn run(startup: app::Startup) -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, startup)))),
     )
+}
+
+/// On macOS an app makes itself the active one when it starts, whatever its
+/// window asks for; a demo run asks it not to.
+#[cfg(target_os = "macos")]
+fn background_launch(demo: bool) -> Option<eframe::EventLoopBuilderHook> {
+    use winit::platform::macos::EventLoopBuilderExtMacOS;
+    if !demo {
+        return None;
+    }
+    let hook: eframe::EventLoopBuilderHook =
+        Box::new(|builder: &mut eframe::EventLoopBuilder<eframe::UserEvent>| {
+            builder.with_activate_ignoring_other_apps(false);
+        });
+    Some(hook)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn background_launch(_demo: bool) -> Option<eframe::EventLoopBuilderHook> {
+    None
 }

@@ -41,6 +41,8 @@ tar = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The one eframe uses, to start in the background for FEATHER_DEMO_VIEW.
+winit = { version = "0.30", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winit = { version = "0.30", default-features = false }

@@ -418,6 +418,8 @@ pub struct Repo {
     pub files: Option<Vec<String>>,
     pub quick_open: Option<QuickOpen>,
     pub terminals: Terminals,
+    /// A picker at the bottom of the sidebar to open on the next frame.
+    pub open_picker: Option<crate::demo::Picker>,
 }
 
 impl Repo {
@@ -461,6 +463,7 @@ impl Repo {
             files: None,
             quick_open: None,
             terminals: Terminals::default(),
+            open_picker: None,
         };
         repo.worker.refresh();
         // Land on the README, the way a repository page would.
@@ -966,6 +969,8 @@ pub struct Startup {
     /// This window looks after eframe's saved state (`app.ron`); see
     /// [`crate::store::claim_window_state`].
     pub owns_window_state: bool,
+    /// Views to open by themselves, from `FEATHER_DEMO_VIEW`.
+    pub demo: Option<crate::demo::Demo>,
 }
 
 pub struct App {
@@ -1057,7 +1062,68 @@ impl App {
                 }
             }
         }
+        if let Some(demo) = startup.demo {
+            app.open_demo(demo, &cc.egui_ctx);
+        }
         app
+    }
+
+    /// Opens what `FEATHER_DEMO_VIEW` asks for, as clicking through to it
+    /// would. Whatever needs a folder (or a Git repository) and has none is
+    /// skipped with a log line.
+    fn open_demo(&mut self, demo: crate::demo::Demo, ctx: &egui::Context) {
+        use crate::demo::{Sidebar, log};
+        let wants_folder = demo.terminals > 0 || demo.sidebar.is_some() || demo.picker.is_some();
+        if let Some(section) = demo.settings {
+            self.settings_open = true;
+            ui::settings::scroll_to_section(ctx, section.title());
+        }
+        let Some(repo) = &mut self.repo else {
+            if wants_folder {
+                log("FEATHER_DEMO_VIEW: no folder is open, so only Settings can be shown");
+            }
+            return;
+        };
+        for n in 0..demo.terminals {
+            let started = if n == 0 {
+                repo.terminals.add(&repo.root, &self.settings.shell, ctx)
+            } else {
+                repo.terminals.split(&repo.root, &self.settings.shell, ctx)
+            };
+            if let Err(e) = started {
+                log(&format!("FEATHER_DEMO_VIEW: {e}"));
+                break;
+            }
+        }
+        match demo.sidebar {
+            Some(Sidebar::Search(query)) => {
+                repo.tab = Tab::Search;
+                repo.search.query = query;
+                repo.run_search();
+                self.settings.sidebar_open = true;
+            }
+            Some(Sidebar::Git { history }) if repo.is_git => {
+                repo.tab = Tab::Git;
+                self.settings.sidebar_open = true;
+                if history {
+                    self.settings.history_open = true;
+                }
+            }
+            Some(Sidebar::Git { .. }) => {
+                log("FEATHER_DEMO_VIEW: the folder isn't a Git repository, so there's no Git tab");
+            }
+            None => {}
+        }
+        if let Some(picker) = demo.picker {
+            if repo.is_git {
+                repo.open_picker = Some(picker);
+                self.settings.sidebar_open = true;
+            } else {
+                log(
+                    "FEATHER_DEMO_VIEW: the folder isn't a Git repository, so there are no pickers",
+                );
+            }
+        }
     }
 
     fn open_repo(&mut self, path: &Path, ctx: &egui::Context) {
@@ -1774,6 +1840,180 @@ fn create_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Git repository with a commit and a file to find.
+    fn sample_repo(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("README.md"), "# Sample\n\nThe needle is here.\n").unwrap();
+        std::fs::write(dir.join("main.rs"), "fn main() {\n    // needle\n}\n").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=Feather",
+                "-c",
+                "user.email=feather@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "First",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+    }
+
+    /// Starts the whole app offscreen with a `FEATHER_DEMO_VIEW` value and
+    /// draws frames until `ready` says what it asked for is on screen.
+    fn demo_app(
+        folder: Option<&Path>,
+        value: &str,
+        name: &str,
+        ready: impl Fn(&App, &egui::Context) -> bool,
+    ) -> App {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let (demo, problems) = crate::demo::parse(value);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut app = App::new(
+            &cc,
+            Startup {
+                target: folder.map(|f| Target::Folder(f.to_owned())),
+                new_window: folder.is_none(),
+                error: None,
+                owns_window_state: false,
+                demo: Some(demo),
+            },
+        );
+        let mut renderer = crate::offscreen::Renderer::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let mut shown = None;
+        let mut ready_frames = 0;
+        while std::time::Instant::now() < deadline {
+            let drawn = renderer.frame(&ctx, 1180, 760, theme::bg_shell(), |ui| {
+                eframe::App::ui(&mut app, ui, &mut frame);
+            });
+            shown = Some(drawn);
+            // A few frames more once ready, for popups and scrolling to settle.
+            if ready(&app, &ctx) {
+                ready_frames += 1;
+                if ready_frames > 3 {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if let Some(shown) = shown {
+            shown.snapshot(name);
+        }
+        assert!(ready(&app, &ctx), "{name} never showed what was asked for");
+        app
+    }
+
+    /// Runs only inside [`demo_view_opens_each_view`], in a process whose
+    /// data folder is a scratch one.
+    #[test]
+    #[ignore = "run by demo_view_opens_each_view"]
+    fn demo_views_in_a_scratch_folder() {
+        let data = PathBuf::from(std::env::var_os("FEATHER_DATA_DIR").unwrap());
+        let repo_dir = data.join("sample");
+        sample_repo(&repo_dir);
+
+        // Terminals side by side, a search run, Settings at a section.
+        let app = demo_app(
+            Some(&repo_dir),
+            "terminal=2;search=needle;settings=command-line",
+            "demo-terminal-search-settings",
+            |app, ctx| {
+                let repo = app.repo.as_ref().unwrap();
+                let found = matches!(&repo.search.results, Some(Ok(r)) if !r.files.is_empty());
+                let scrolled = ctx.data(|d| {
+                    d.get_temp::<&'static str>(egui::Id::unique("settings_scroll_to_section"))
+                        .is_none()
+                });
+                found && scrolled
+            },
+        );
+        let repo = app.repo.as_ref().unwrap();
+        assert!(repo.tab == Tab::Search);
+        assert_eq!(repo.search.query, "needle");
+        assert!(repo.terminals.open);
+        assert_eq!(repo.terminals.tabs.len(), 1);
+        assert_eq!(repo.terminals.tabs[0].panes.len(), 2);
+        assert!(app.settings_open);
+
+        // The Git tab with its history, and the branch picker open.
+        let app = demo_app(
+            Some(&repo_dir),
+            "git=history;picker=branch",
+            "demo-git-history-branch",
+            |app, ctx| {
+                let repo = app.repo.as_ref().unwrap();
+                !repo.commits.is_empty()
+                    && repo.open_picker.is_none()
+                    && egui::Popup::is_any_open(ctx)
+            },
+        );
+        let repo = app.repo.as_ref().unwrap();
+        assert!(repo.tab == Tab::Git);
+        assert!(app.settings.history_open);
+        assert!(repo.terminals.tabs.is_empty());
+
+        demo_app(
+            Some(&repo_dir),
+            "picker=worktree",
+            "demo-worktree-picker",
+            |app, ctx| {
+                app.repo.as_ref().unwrap().open_picker.is_none() && egui::Popup::is_any_open(ctx)
+            },
+        );
+
+        // With no folder open only Settings can show, and the rest is
+        // skipped rather than failing.
+        let app = demo_app(
+            None,
+            "settings=appearance;terminal;git",
+            "demo-no-folder",
+            |app, _| app.settings_open,
+        );
+        assert!(app.repo.is_none());
+    }
+
+    #[test]
+    fn demo_view_opens_each_view() {
+        let dir = crate::safe_fs::tests::temp_dir("demo-view");
+        // Settings that keep the test off the network.
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"auto_update": false, "auto_fetch": false}"#,
+        )
+        .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "app::tests::demo_views_in_a_scratch_folder",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("FEATHER_DATA_DIR", &dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_new_file_never_replaces_one_that_appeared() {

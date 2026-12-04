@@ -346,8 +346,27 @@ fn command_line(ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     });
 }
 
+/// Where the section to scroll to on opening is kept until it is shown.
+fn jump_id() -> Id {
+    Id::unique("settings_scroll_to_section")
+}
+
+/// Scrolls Settings to the section with this heading as it next opens.
+pub fn scroll_to_section(ctx: &egui::Context, title: &'static str) {
+    ctx.data_mut(|d| d.insert_temp(jump_id(), title));
+}
+
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(18.0);
+    // Not in the first pass, which only measures the window and isn't shown.
+    if ui.is_visible()
+        && !ui.is_sizing_pass()
+        && ui.data(|d| d.get_temp::<&'static str>(jump_id())) == Some(title)
+    {
+        ui.data_mut(|d| d.remove::<&'static str>(jump_id()));
+        // At once, so a screenshot taken straight away has it in place.
+        ui.scroll_to_cursor_animation(Some(Align::TOP), egui::style::ScrollAnimation::none());
+    }
     ui.label(
         egui::RichText::new(title)
             .font(theme::medium_font(11.5))
