@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 - Persona's welcome screen is now a title menu: Open repository, recent folders and Settings in heavy capitals against the right edge, with a blue bar that runs off the window and a label that cycles between solid and outlined. Other themes get it with `title_menu = true` under `[interaction]`.
 - Replace Persona's hover, activate and back tones with your own recordings: put files named `persona-hover`, `persona-activate` and `persona-back` (MP3, Ogg, WAV or FLAC) in the themes folder.

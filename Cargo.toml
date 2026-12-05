@@ -1,6 +1,6 @@
 [package]
 name = "feather"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 description = "A fast, lightweight IDE: editor, files, search, terminal and Git"
 # src/bin/feather-launcher.rs is the Windows `feather` command; `cargo run`
