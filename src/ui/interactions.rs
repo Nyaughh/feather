@@ -163,7 +163,7 @@ mod tests {
                 first_recent = ctx.graphics(|g| {
                     g.get(ui.layer_id())?.all_entries().find_map(|entry| {
                         if let egui::Shape::Text(text) = &entry.shape
-                            && text.galley.text() == "Moonlight"
+                            && text.galley.text() == "MOONLIGHT"
                         {
                             Some(text.pos + text.galley.size() / 2.0)
                         } else {
@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(cue, Some(Cue::Hover));
         assert_eq!(after, Some(first));
         home.snapshot("persona-home-hover");
-        let fill = [0x13, 0x37, 0xba];
+        let fill = [0x00, 0x00, 0xbc];
         assert!(home.pixels.iter().filter(|p| **p == fill).count() > 6000);
         assert_eq!(draw(vec![]).0, None);
 

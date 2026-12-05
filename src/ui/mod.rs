@@ -263,7 +263,181 @@ pub(crate) fn folder_label(path: &std::path::Path) -> (String, String) {
 
 // ── Welcome screen ─────────────────────────────────────────────────────────
 
+/// Text grown by `radius` on every side, by stamping it around `pos`: under
+/// the same text in another color it leaves an outline.
+fn swollen_text(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    galley: &std::sync::Arc<egui::Galley>,
+    radius: f32,
+    color: Color32,
+) {
+    const AROUND: [(f32, f32); 9] = [
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (0.7, 0.7),
+        (0.7, -0.7),
+        (-0.7, 0.7),
+        (-0.7, -0.7),
+    ];
+    for (x, y) in AROUND {
+        painter.galley(pos + vec2(x, y) * radius, galley.clone(), color);
+    }
+}
+
+/// How much of a title-menu label is drawn as outlines, as shares of its
+/// width, `seconds` after the pointer reached it: solid, a wipe to outlines
+/// from the left, a hold, then solid again from the left, on a loop.
+fn title_wipe(seconds: f32) -> (f32, f32) {
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    match seconds % 2.6 {
+        t if t < 0.15 => (0.0, 0.0),
+        t if t < 0.55 => (0.0, ease((t - 0.15) / 0.4)),
+        t if t < 1.15 => (0.0, 1.0),
+        t if t < 1.5 => (ease((t - 1.15) / 0.35), 1.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// The welcome screen as a title menu: heavy capitals stacked against the
+/// right edge, low in the window. The row under the pointer gets a bar that
+/// runs off the right edge, and its label cycles between solid and outlined.
+fn title_menu(ui: &mut Ui, settings: &Settings, cmds: &mut Vec<Cmd>, bar: Color32) {
+    CentralPanel::default()
+        .frame(Frame::new().fill(theme::shell_fill()))
+        .show(ui, |ui| {
+            let area = ui.max_rect();
+            let (w, h) = (area.width(), area.height());
+            let size = (h * 0.075).min(w * 0.07).clamp(24.0, 68.0);
+            let pitch = (size * 0.94).round();
+            let right = area.right() - (w * 0.1).round();
+            let font = egui::FontId::new(size, theme::title());
+
+            let mut items = vec![("OPEN REPOSITORY".to_owned(), Cmd::PickRepo)];
+            for path in settings.recent.iter().take(4) {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_uppercase())
+                    .unwrap_or_default();
+                items.push((name, Cmd::OpenRepo(path.clone())));
+            }
+            items.push(("SETTINGS".to_owned(), Cmd::ToggleSettings));
+            // The oldest recent folders give way when the window is short.
+            let fits = ((h * 0.6 / pitch) as usize).max(2);
+            while items.len() > fits {
+                items.remove(items.len() - 2);
+            }
+
+            // The mark and name sit above the menu, on the same right edge.
+            let top = area.top() + (h * 0.1).round();
+            let mark = Rect::from_min_size(pos2(right - 44.0, top), vec2(44.0, 44.0));
+            egui::Image::new(egui::include_image!("../../assets/brand/icon-48.svg"))
+                .paint_at(ui, mark);
+            ui.painter().text(
+                pos2(right, top + 58.0),
+                Align2::RIGHT_TOP,
+                "Feather",
+                egui::FontId::new(20.0, theme::semibold()),
+                theme::text(),
+            );
+            ui.painter().text(
+                pos2(right, top + 88.0),
+                Align2::RIGHT_TOP,
+                "Open a repository to browse, edit and commit.",
+                theme::ui_font(13.0),
+                theme::text_secondary(),
+            );
+
+            let first = area.bottom() - (h * 0.1).round() - pitch * items.len() as f32;
+            let time = ui.input(|i| i.time);
+            let mut rows = Vec::new();
+            for (i, (label, cmd)) in items.into_iter().enumerate() {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    label,
+                    font.clone(),
+                    Color32::PLACEHOLDER,
+                );
+                job.sections[0].format.extra_letter_spacing = -size * 0.045;
+                job.wrap = egui::text::TextWrapping {
+                    max_width: w * 0.7,
+                    max_rows: 1,
+                    break_anywhere: true,
+                    overflow_character: Some('…'),
+                };
+                let galley = ui.painter().layout_job(job);
+                let y = first + pitch * i as f32;
+                let text = Rect::from_min_size(
+                    pos2(right - galley.size().x, y + (pitch - galley.size().y) / 2.0).round(),
+                    galley.size(),
+                );
+                let row = Rect::from_min_max(
+                    pos2(text.left() - (size * 0.7).round(), y),
+                    pos2(area.right(), y + pitch),
+                );
+                let id = Id::unique(("title_menu", i));
+                let response = ui
+                    .interact(row, id, Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                interactions::widget(&response);
+                if response.clicked() {
+                    cmds.push(cmd);
+                }
+                // When the pointer arrived, so the label's cycle starts there.
+                let since = ui.data_mut(|d| {
+                    if response.hovered() {
+                        Some(*d.get_temp_mut_or_insert_with(id, || time))
+                    } else {
+                        d.remove::<f64>(id);
+                        None
+                    }
+                });
+                rows.push((galley, text, row, since));
+            }
+
+            // Every bar goes under every label: a bar is a little taller than
+            // its row, as in the menu this follows.
+            let painter = ui.painter();
+            for (_, _, row, since) in &rows {
+                if since.is_some() {
+                    painter.rect_filled(row.expand2(vec2(0.0, (pitch * 0.05).round())), 0, bar);
+                }
+            }
+            let outline = (size * 0.022).max(1.0);
+            for (galley, text, row, since) in &rows {
+                painter.galley(text.min, galley.clone(), Color32::WHITE);
+                let Some(since) = since else {
+                    continue;
+                };
+                ui.ctx().request_repaint();
+                let (from, to) = title_wipe((time - since) as f32);
+                if to <= from {
+                    continue;
+                }
+                // Inside the bar, so the rows above and below stay whole.
+                let bar_rect = row.expand2(vec2(0.0, (pitch * 0.05).round()));
+                let (left, width) = (
+                    text.left() - outline - 2.0,
+                    text.width() + 2.0 * (outline + 2.0),
+                );
+                let cut = Rect::from_min_max(
+                    pos2(left + width * from, bar_rect.top()),
+                    pos2(left + width * to, bar_rect.bottom()),
+                );
+                let painter = painter.with_clip_rect(cut);
+                painter.rect_filled(cut, 0, bar);
+                swollen_text(&painter, text.min, galley, outline, Color32::WHITE);
+                painter.galley(text.min, galley.clone(), bar);
+            }
+        });
+}
+
 fn welcome(ui: &mut Ui, settings: &Settings, cmds: &mut Vec<Cmd>) {
+    if let Some(bar) = theme::title_menu() {
+        return title_menu(ui, settings, cmds, bar);
+    }
     CentralPanel::default()
         .frame(Frame::new().fill(theme::shell_fill()))
         .show(ui, |ui| {

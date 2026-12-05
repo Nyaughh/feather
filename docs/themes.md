@@ -197,11 +197,13 @@ frosted glass: the ripples and bubbles behind them are softened.
 
 ### `[interaction]`
 
-All four keys are optional. `row_highlight` takes a color and paints hovered rows with a square, full-width bar and an inset lower edge. Choose a fill that keeps both text and muted shortcuts legible. The row keeps its original hit area.
+All five keys are optional. `row_highlight` takes a color and paints hovered rows with a square, full-width bar and an inset lower edge. Choose a fill that keeps both text and muted shortcuts legible. The row keeps its original hit area.
+
+`title_menu`, when `true` (it needs `row_highlight`), lays the welcome screen out as a title menu: Open repository, your recent folders and Settings in heavy capitals against the right edge, low in the window. The row under the pointer gets a `row_highlight` bar that runs off the right edge, and its label cycles between solid and outlined letters.
 
 `hover`, `activate` and `back` each name a short audio file in the theme folder, using the same formats, size and path checks as `[sound]`. Theme sounds must be enabled. Entering a menu item plays the hover cue once. Choosing an item plays the activate cue. Dismissing a menu or dialog with Escape plays the back cue. Cues use the volume set in Settings. The music playback button controls the background track independently.
 
-The bundled Persona theme includes three original CC0 cues and a local music slot. To use your own copy of “I Will Protect You -Reload-” by ATLUS Sound Team, open Settings > Appearance > Open themes folder and place your MP3 directly in that folder as `persona-lobby.mp3`. The slot also accepts `.ogg`, `.flac` and `.wav` with the same base name and the usual 10 MB limit. With Persona selected and Theme sounds enabled, the theme loops the track through the existing playback control. Removing the file clears the slot.
+The bundled Persona theme includes three original CC0 cues and a local music slot. To use your own copy of “I Will Protect You -Reload-” by ATLUS Sound Team, open Settings > Appearance > Open themes folder and place your MP3 directly in that folder as `persona-lobby.mp3`. The slot also accepts `.ogg`, `.flac` and `.wav` with the same base name and the usual 10 MB limit. With Persona selected and Theme sounds enabled, the theme loops the track through the existing playback control. Removing the file clears the slot. The three cues have slots too: a recording of your own named `persona-hover`, `persona-activate` or `persona-back` (with one of those extensions) in the same folder replaces that tone, for Persona only.
 
 ### `[sound]`
 

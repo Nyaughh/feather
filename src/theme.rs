@@ -69,6 +69,7 @@ thread_local! {
     // Only the UI thread reads colors.
     static CURRENT: Cell<Palette> = const { Cell::new(themes::FEATHER_DARK) };
     static ROW_HIGHLIGHT: Cell<Option<Color32>> = const { Cell::new(None) };
+    static TITLE_MENU: Cell<bool> = const { Cell::new(false) };
     static STAMP: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -80,6 +81,11 @@ pub fn stamp() -> u64 {
 
 pub fn row_highlight() -> Option<Color32> {
     ROW_HIGHLIGHT.with(Cell::get)
+}
+
+/// The bar color of the theme's title menu, when it asks for one.
+pub fn title_menu() -> Option<Color32> {
+    row_highlight().filter(|_| TITLE_MENU.with(Cell::get))
 }
 
 fn palette() -> Palette {
@@ -370,6 +376,10 @@ pub fn medium() -> FontFamily {
 pub fn semibold() -> FontFamily {
     FontFamily::Name("inter-semibold".into())
 }
+/// The heavy display face of a theme's title menu.
+pub fn title() -> FontFamily {
+    FontFamily::Name("title".into())
+}
 pub fn icons() -> FontFamily {
     FontFamily::Name("icons".into())
 }
@@ -446,6 +456,10 @@ pub fn install_fonts(ctx: &egui::Context) {
         "inter-semibold",
         include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
     );
+    add(
+        "montserrat-extrabold",
+        include_bytes!("../assets/fonts/Montserrat-ExtraBold.ttf"),
+    );
     add("phosphor", include_bytes!("../assets/fonts/Phosphor.ttf"));
 
     // egui's bundled fonts stay as fallbacks for emoji and unusual glyphs.
@@ -464,6 +478,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         .insert(FontFamily::Proportional, with("inter"));
     fonts.families.insert(medium(), with("inter-medium"));
     fonts.families.insert(semibold(), with("inter-semibold"));
+    fonts.families.insert(title(), with("montserrat-extrabold"));
     fonts.families.insert(icons(), with("phosphor"));
     // Let code fall back to the UI fonts for glyphs the mono font lacks.
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
@@ -497,13 +512,11 @@ pub fn apply(ctx: &egui::Context, settings: &Settings, files: &Library) -> bool 
     ctx.data_mut(|d| d.insert_temp(styled, signature));
 
     let next = resolve(settings, system_dark, &files.themes);
-    ROW_HIGHLIGHT.with(|fill| {
-        fill.set(
-            files
-                .find(&settings.theme_name)
-                .and_then(|theme| theme.interaction.row_highlight),
-        )
-    });
+    let interaction = files
+        .find(&settings.theme_name)
+        .map(|theme| &theme.interaction);
+    ROW_HIGHLIGHT.with(|fill| fill.set(interaction.and_then(|i| i.row_highlight)));
+    TITLE_MENU.with(|on| on.set(interaction.is_some_and(|i| i.title_menu)));
     CURRENT.with(|current| current.set(next));
     STAMP.with(|stamp| stamp.set(stamp.get() + 1));
     ctx.set_theme(if next.dark {

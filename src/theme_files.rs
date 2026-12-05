@@ -244,6 +244,9 @@ pub enum Play {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Interaction {
     pub row_highlight: Option<Color32>,
+    /// The welcome screen as a title menu: large capitals stacked against
+    /// the right edge, each with a bar that runs off the window.
+    pub title_menu: bool,
     pub hover: Option<CueFile>,
     pub activate: Option<CueFile>,
     pub back: Option<CueFile>,
@@ -358,7 +361,7 @@ const TOP_KEYS: [&str; 10] = [
     "sound",
     "interaction",
 ];
-const INTERACTION_KEYS: [&str; 4] = ["row_highlight", "hover", "activate", "back"];
+const INTERACTION_KEYS: [&str; 5] = ["row_highlight", "title_menu", "hover", "activate", "back"];
 const BACKGROUND_KEYS: [&str; 8] = [
     "type",
     "image",
@@ -734,6 +737,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
     if let Some(table) = table(&root, "interaction")? {
         let section = Section::new("interaction", table, &INTERACTION_KEYS, &mut warnings);
         interaction.row_highlight = section.color("row_highlight")?;
+        interaction.title_menu = section.flag("title_menu")?.unwrap_or(false);
         for (key, slot) in [
             ("hover", &mut interaction.hover),
             ("activate", &mut interaction.activate),
@@ -1055,10 +1059,24 @@ pub fn bundled() -> &'static FileTheme {
 
 // ── Reading the folder ─────────────────────────────────────────────────────
 
+/// Files placed directly in the themes folder that the bundled theme plays:
+/// the lobby track, then the hover, activate and back cues.
+const PERSONA_SLOTS: [&str; 4] = ["lobby", "hover", "activate", "back"];
+
+/// Which slot `persona-<slot>.<mp3|ogg|flac|wav>` names, if any.
+fn persona_slot(name: &str) -> Option<usize> {
+    let name = name.to_ascii_lowercase();
+    let (stem, extension) = name.strip_prefix("persona-")?.rsplit_once('.')?;
+    matches!(extension, "mp3" | "ogg" | "flac" | "wav")
+        .then(|| PERSONA_SLOTS.iter().position(|slot| *slot == stem))?
+}
+
 /// Every theme in the themes folder, and what is wrong with any of them.
 #[derive(Debug, Default)]
 pub struct Scan {
     persona_music: Option<SoundFile>,
+    /// Hover, activate and back recordings placed beside the lobby track.
+    persona_cues: [Option<SoundFile>; 3],
     pub themes: Vec<FileTheme>,
     pub problems: Vec<Problem>,
 }
@@ -1071,7 +1089,7 @@ pub fn scan(dir: &Path) -> Scan {
         // No folder yet (or none that can be read): no themes from it.
         return out;
     };
-    let mut lobby_files = Vec::new();
+    let mut slot_files: [Vec<String>; 4] = Default::default();
     let mut folders: Vec<(String, PathBuf)> = Vec::new();
     // Looked through one at a time, up to a limit, so a folder someone
     // filled with something else can't make this slow.
@@ -1094,17 +1112,10 @@ pub fn scan(dir: &Path) -> Scan {
         // Not following links: a link to a folder is reported, not read.
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => folders.push((name, entry.path())),
-            Ok(kind)
-                if kind.is_file()
-                    && matches!(
-                        name.to_ascii_lowercase().as_str(),
-                        "persona-lobby.mp3"
-                            | "persona-lobby.ogg"
-                            | "persona-lobby.flac"
-                            | "persona-lobby.wav"
-                    ) =>
-            {
-                lobby_files.push(name)
+            Ok(kind) if kind.is_file() => {
+                if let Some(slot) = persona_slot(&name) {
+                    slot_files[slot].push(name);
+                }
             }
             Ok(kind) if kind.is_symlink() => out.problems.push(Problem {
                 folder: name,
@@ -1116,22 +1127,27 @@ pub fn scan(dir: &Path) -> Scan {
             _ => {}
         }
     }
-    lobby_files.sort();
-    if let Some(name) = lobby_files.first() {
+    for (slot, mut files) in slot_files.into_iter().enumerate() {
+        files.sort();
+        let Some(name) = files.first() else {
+            continue;
+        };
         match checked_sound(dir, PathBuf::from(name), name) {
-            Ok(file) => out.persona_music = Some(file),
+            Ok(file) if slot == 0 => out.persona_music = Some(file),
+            Ok(file) => out.persona_cues[slot - 1] = Some(file),
             Err(message) => out.problems.push(Problem {
                 folder: "Persona".into(),
                 severity: Severity::Broken,
                 message,
             }),
         }
-        if lobby_files.len() > 1 {
+        if files.len() > 1 {
             out.problems.push(Problem {
                 folder: "Persona".into(),
                 severity: Severity::Warning,
                 message: format!(
-                    "Multiple lobby recordings found. Selected {name} alphabetically."
+                    "Multiple {} recordings found. Selected {name} alphabetically.",
+                    PERSONA_SLOTS[slot]
                 ),
             });
         }
@@ -1399,6 +1415,16 @@ pub fn merge(previous: &[FileTheme], scan: Scan) -> (Vec<FileTheme>, Vec<Problem
         delay: 0.0,
         pause_unfocused: true,
     });
+    let [hover, activate, back] = scan.persona_cues;
+    for (slot, file) in [
+        (&mut persona.interaction.hover, hover),
+        (&mut persona.interaction.activate, activate),
+        (&mut persona.interaction.back, back),
+    ] {
+        if let Some(file) = file {
+            *slot = Some(CueFile::Local(file));
+        }
+    }
     let mut themes = vec![persona];
     let mut ids: HashSet<String> = HashSet::new();
     for theme in scan.themes {
@@ -2011,6 +2037,7 @@ mod tests {
         };
         let scan = Scan {
             persona_music: None,
+            persona_cues: Default::default(),
             themes: Vec::new(),
             problems: vec![Problem {
                 folder: "ink".to_owned(),

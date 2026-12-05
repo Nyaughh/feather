@@ -324,6 +324,7 @@ is `assets/brand/og-base.png` (a screenshot of the site) with the tile added.
 
 ## Fonts
 
-The bundled [Inter](https://rsms.me/inter/) (SIL Open Font License) and
-[Phosphor Icons](https://phosphoricons.com) (MIT) fonts are in `assets/fonts`
-alongside their licenses.
+The bundled [Inter](https://rsms.me/inter/) and
+[Montserrat](https://github.com/JulietaUla/Montserrat) (both SIL Open Font
+License) and [Phosphor Icons](https://phosphoricons.com) (MIT) fonts are in
+`assets/fonts` alongside their licenses.
