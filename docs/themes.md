@@ -197,7 +197,7 @@ frosted glass: the ripples and bubbles behind them are softened.
 
 ### `[interaction]`
 
-All five keys are optional. `row_highlight` takes a color and paints hovered rows with a square, full-width bar and an inset lower edge. Choose a fill that keeps both text and muted shortcuts legible. The row keeps its original hit area.
+All five keys are optional. `row_highlight` takes a color and paints hovered rows with one solid, square-cornered bar across the row. The bar sits slightly below the lettering, so the tops of the letters rise above its upper edge. Choose a fill that keeps both text and muted shortcuts legible. The row keeps its original hit area.
 
 `title_menu`, when `true` (it needs `row_highlight`), lays the welcome screen out as a title menu: Open repository, your recent folders and Settings in heavy capitals against the right edge, low in the window. The row under the pointer gets a `row_highlight` bar that runs off the right edge, and its label cycles between solid and outlined letters.
 

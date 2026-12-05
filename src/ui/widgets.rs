@@ -38,17 +38,20 @@ pub fn paint_icon(ui: &Ui, center: Pos2, icon: &str, size: f32, color: Color32) 
     );
 }
 
-/// Rounded hover/selection wash behind a list row.
+/// A square bar slightly taller than the visible letters, lowered so their
+/// tops rise above it. Only the painted background uses these bounds.
+pub(super) fn highlight_rect(row: Rect, ink_center: f32, ink_height: f32) -> Rect {
+    let top = (ink_center - ink_height * 0.4).round();
+    let bottom = (ink_center + ink_height * 0.75).round();
+    Rect::from_x_y_ranges(row.x_range(), top..=bottom)
+}
+
+/// Hover/selection background behind a list row.
 pub fn paint_row_bg(ui: &Ui, rect: Rect, hovered: bool, selected: bool) {
     if hovered && let Some(fill) = theme::row_highlight() {
-        // An offset lower strip gives the highlight its silhouette inside the
-        // original row bounds. Neither the label nor the hit target moves.
-        let seam = rect.bottom() - 5.0;
-        let upper = Rect::from_min_max(rect.min, pos2(rect.right(), seam));
-        let lower = Rect::from_min_max(pos2(rect.left() + 12.0, seam), rect.max);
-        ui.painter().rect_filled(upper, 0, fill);
-        ui.painter()
-            .rect_filled(lower, 0, fill.lerp_to_gamma(theme::accent(), 0.38));
+        // Include the descenders of mixed-case labels in compact rows.
+        let bar = highlight_rect(rect, rect.center().y + 1.0, 14.0).intersect(rect);
+        ui.painter().rect_filled(bar, 0, fill);
         return;
     }
     let fill = if selected {

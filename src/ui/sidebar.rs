@@ -1993,6 +1993,70 @@ fn picker_popup<T>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn persona_tree_hover_offsets_only_the_background() {
+        use crate::repos::tests::TempDir;
+        let dir = TempDir::new("persona-tree-hover");
+        for name in ["assets", "attorney-review-slack-bot", "coaching-slack-bot"] {
+            dir.write(&format!("{name}/notes.md"), "");
+        }
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let settings = Settings {
+            theme_name: crate::theme_files::BUNDLED_ID.into(),
+            ..Default::default()
+        };
+        let library = crate::theme_files::Library::bundled_only();
+        let mut repo = Repo::open_settled(&dir.0, settings.scan(), &ctx, Repo::loaded);
+        let mut renderer = crate::offscreen::Renderer::default();
+        let mut draw = |events| {
+            let mut label = None;
+            let frame = renderer.frame_with(&ctx, 298, 112, Color32::BLACK, events, |ui| {
+                theme::apply(&ctx, &settings, &library);
+                CentralPanel::default()
+                    .frame(Frame::new().fill(theme::bg_shell()))
+                    .show(ui, |ui| {
+                        files(ui, &mut repo, &mut Vec::new());
+                        label = ctx.graphics(|g| {
+                            g.get(ui.layer_id())?.all_entries().find_map(|entry| {
+                                if let egui::Shape::Text(t) = &entry.shape
+                                    && t.galley.text() == "attorney-review-slack-bot"
+                                {
+                                    Some(t.visual_bounding_rect())
+                                } else {
+                                    None
+                                }
+                            })
+                        });
+                    });
+            });
+            (frame, label.expect("folder label"))
+        };
+        let (idle, label) = draw(Vec::new());
+        let (hovered, after) = draw(vec![egui::Event::PointerMoved(label.center())]);
+        hovered.snapshot("persona-file-tree-hover");
+        assert_eq!(label, after);
+        // An unobstructed column shows the bar's full vertical extent.
+        let x = 280;
+        let changed: Vec<_> = (0..hovered.height)
+            .filter(|&y| hovered.at(x, y) != idle.at(x, y))
+            .collect();
+        let top = *changed.first().expect("hover changed the row");
+        let bottom = *changed.last().unwrap();
+        assert!(top as f32 > label.top() && (top as f32) < label.center().y);
+        assert!(bottom as f32 > label.bottom());
+        for y in (top + 1)..bottom {
+            assert_eq!(hovered.at(x, y), [0, 0, 0xc6]);
+        }
+        // The pointer can still reach the same row above the painted rectangle.
+        let (edge_hover, edge_label) = draw(vec![egui::Event::PointerMoved(pos2(
+            label.center().x,
+            top as f32 - 2.0,
+        ))]);
+        assert_eq!(edge_label, label);
+        assert_eq!(edge_hover.at(x, (top + bottom) / 2), [0, 0, 0xc6]);
+    }
+
     /// Draws the sidebar's Git tab for a folder holding three repositories,
     /// opens the repository list with a click and picks one by typing, all
     /// inside an offscreen egui context (no window, no system input).

@@ -394,19 +394,21 @@ fn title_menu(ui: &mut Ui, settings: &Settings, cmds: &mut Vec<Cmd>, bar: Color3
                         None
                     }
                 });
-                rows.push((galley, text, row, since));
+                let ink = galley.mesh_bounds.translate(text.min.to_vec2());
+                let mut bar_rect = widgets::highlight_rect(row, ink.center().y, ink.height());
+                bar_rect.min.x = (ink.left() - ink.height() / 3.0).round();
+                rows.push((galley, text, bar_rect, since));
             }
 
-            // Every bar goes under every label: a bar is a little taller than
-            // its row, as in the menu this follows.
+            // Draw the lowered bar first so adjacent lettering stays in front.
             let painter = ui.painter();
-            for (_, _, row, since) in &rows {
+            for (_, _, bar_rect, since) in &rows {
                 if since.is_some() {
-                    painter.rect_filled(row.expand2(vec2(0.0, (pitch * 0.05).round())), 0, bar);
+                    painter.rect_filled(*bar_rect, 0, bar);
                 }
             }
             let outline = (size * 0.022).max(1.0);
-            for (galley, text, row, since) in &rows {
+            for (galley, text, bar_rect, since) in &rows {
                 painter.galley(text.min, galley.clone(), Color32::WHITE);
                 let Some(since) = since else {
                     continue;
@@ -417,7 +419,6 @@ fn title_menu(ui: &mut Ui, settings: &Settings, cmds: &mut Vec<Cmd>, bar: Color3
                     continue;
                 }
                 // Inside the bar, so the rows above and below stay whole.
-                let bar_rect = row.expand2(vec2(0.0, (pitch * 0.05).round()));
                 let (left, width) = (
                     text.left() - outline - 2.0,
                     text.width() + 2.0 * (outline + 2.0),

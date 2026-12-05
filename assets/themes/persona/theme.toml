@@ -35,7 +35,7 @@ opacity = 0.55
 [interaction]
 # The bar behind the row under the pointer, and the welcome screen laid out
 # as a title menu: heavy capitals against the right edge.
-row_highlight = "#0000bc"
+row_highlight = "#0000c6"
 title_menu = true
 hover = "hover.wav"
 activate = "activate.wav"

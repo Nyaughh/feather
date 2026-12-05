@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(cue, Some(Cue::Hover));
         assert_eq!(after, Some(first));
         home.snapshot("persona-home-hover");
-        let fill = [0x00, 0x00, 0xbc];
+        let fill = [0x00, 0x00, 0xc6];
         assert!(home.pixels.iter().filter(|p| **p == fill).count() > 6000);
         assert_eq!(draw(vec![]).0, None);
 
@@ -196,7 +196,10 @@ mod tests {
         }
         let (_, _, menu) = draw(vec![]);
         menu.snapshot("persona-file-hover");
-        assert!(menu.pixels.iter().filter(|p| **p == fill).count() > 4000);
+        // The full-width bar remains visible on either side of the lettering.
+        let y = (file.bottom() + 28.0) as usize;
+        assert_eq!(menu.at(file.left() as usize + 9, y), fill);
+        assert_eq!(menu.at(file.left() as usize + 245, y), fill);
         let escape = || Event::Key {
             key: egui::Key::Escape,
             physical_key: None,
