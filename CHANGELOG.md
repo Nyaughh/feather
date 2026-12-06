@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.3
+
+- Persona now highlights hovered rows with a single solid blue bar set slightly below the lettering. The full row remains clickable.
+
 ## 0.8.2
 
 - Persona's welcome screen is now a title menu: Open repository, recent folders and Settings in heavy capitals against the right edge, with a blue bar that runs off the window and a label that cycles between solid and outlined. Other themes get it with `title_menu = true` under `[interaction]`.
