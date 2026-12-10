@@ -60,9 +60,9 @@ function themeRow({slug, name, version}) {
     return 'Download started. In Feather, open Settings → Themes → Import .feathertheme.';
   });
   action('Report', async () => {
-    await request(api, {action: 'report', slug});
+    await request(api, {action: 'report', slug, version});
     return 'Report submitted.';
-  }, 'Report ' + name + ' for review?');
+  }, 'Report ' + name + ' v' + version + ' for review?');
   row.append(info, actions, status);
   return row;
 }
@@ -89,7 +89,8 @@ async function loadThemes(after) {
     if (current !== catalogRequest) return;
     if (!Array.isArray(themes)) throw new Error('Unable to read the directory.');
     const rows = themes.map(theme => {
-      if (!slugPattern.test(theme.slug) || theme.slug.length > 64) throw new Error('Invalid theme listing.');
+      if (!slugPattern.test(theme.slug) || theme.slug.length > 64 || !Number.isSafeInteger(theme.version) || theme.version < 1)
+        throw new Error('Invalid theme listing.');
       return themeRow(theme);
     });
     list.append(...rows);
@@ -158,9 +159,13 @@ byId('removal').onsubmit = event => {
   event.preventDefault();
   const form = event.currentTarget;
   const slug = form.elements.slug.value;
-  if (!confirm('Remove ' + slug + ' from the directory?')) return;
+  const version = form.elements.version.valueAsNumber;
+  const reviewed = Number.isNaN(version) ? '' : ' v' + version;
+  if (!confirm('Remove ' + slug + reviewed + ' from the directory?')) return;
   run(form.querySelector('button'), form.querySelector('[role=status]'), async () => {
-    await request(api, {action: 'remove', slug, token: form.elements.token.value.trim()});
+    const payload = {action: 'remove', slug, token: form.elements.token.value.trim()};
+    if (reviewed) payload.version = version;
+    await request(api, payload);
     form.reset();
     await refresh();
     return 'Removed ' + slug + '.';
