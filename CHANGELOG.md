@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+
+- Browse and import community themes in Settings, or download them from the [theme directory](https://feather.lh3k.dev/themes/). Publish a theme with its palette, water scene, images and audio, and keep the edit token to update it later.
+- Control theme music and menu sound effects independently. Choose a personal music file for any theme, including Persona. Feather stores it privately and loops it while that theme is active.
+
 ## 0.8.3
 
 - Persona now highlights hovered rows with a single solid blue bar set slightly below the lettering. The full row remains clickable.
