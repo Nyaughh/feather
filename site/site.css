@@ -220,6 +220,7 @@ footer a { color: var(--text-2); }
 
 @media (max-width: 600px) {
   main > section, .nav, footer { width: calc(100% - 32px); }
+  .nav { flex-wrap: wrap; }
   .nav nav { gap: 0; }
   .nav nav a { padding: 7px 8px; font-size: .875rem; }
   .nav nav a[href='#features'] { display: none; }

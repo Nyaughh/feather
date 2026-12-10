@@ -1,0 +1,23 @@
+main { --page: 880px; padding-bottom: 80px; }
+.intro { padding: clamp(42px, 8vw, 88px) 0 36px; border-bottom: 1px solid var(--border-strong); }
+.intro h1 { font-size: clamp(2.6rem, 8vw, 4.4rem); line-height: 1.05; margin-bottom: 12px; }
+.intro p { font-size: 1.15rem; }
+main > section + section { margin-top: 42px; }
+.heading, #themes li { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+h2 { margin-bottom: 6px; }
+button, summary { cursor: pointer; }
+button:disabled { opacity: .55; cursor: wait; }
+#themes { list-style: none; padding: 0; }
+#themes li, form, #receipt { background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px; padding: 20px; margin-top: 14px; }
+#themes li div:first-child { flex: 1 1 220px; overflow-wrap: anywhere; }
+#themes li small { font-family: var(--mono); }
+#themes li button + button { margin-left: 8px; }
+#themes li p:not(:empty) { flex-basis: 100%; }
+form { display: grid; gap: 16px; }
+label { display: grid; gap: 5px; color: var(--text); }
+input:not([type=checkbox]) { font: inherit; color: var(--text); background: var(--shell); border: 1px solid var(--border-strong); padding: 8px 12px; width: 100%; border-radius: 6px; }
+.rights { display: flex; gap: 10px; align-items: baseline; }
+form button { justify-self: start; }
+form p:empty { display: none; }
+#catalog-status:not(:empty), details { margin-top: 18px; }
+#receipt { border-color: var(--accent); }

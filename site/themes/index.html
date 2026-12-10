@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Find community themes for Feather and share your own.">
+  <title>Theme directory · Feather</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/themes/themes.css">
+  <script defer src="/themes/themes.js"></script>
+</head>
+<body>
+<header class="nav">
+  <a class="brand" href="/"><img src="/logo.svg" width="26" height="26" alt="">Feather</a>
+  <nav aria-label="Directory"><a href="#browse">Browse</a><a href="#publish">Publish</a></nav>
+</header>
+<main>
+  <section class="intro">
+    <h1>Theme directory</h1>
+    <p>Find a new look for Feather, or share one you made.</p>
+  </section>
+  <section id="browse">
+    <div class="heading"><h2>Community themes</h2><button id="refresh" class="btn">Refresh</button></div>
+    <p>Download a theme, then open <b>Settings → Themes → Import .feathertheme</b> in Feather and select the downloaded file.</p>
+    <noscript>Enable JavaScript to browse and publish themes.</noscript>
+    <p id="catalog-status" role="status"></p>
+    <ul id="themes"></ul>
+  </section>
+  <section id="publish">
+    <h2>Publish a theme</h2>
+    <p>Choose theme.toml and the image or sound files it uses. Select up to 40 files totaling 2 MiB. Keep private music on your device.</p>
+    <form id="upload">
+      <label>Theme slug<input name="slug" required maxlength="64" pattern="[a-z0-9]+(\x2d[a-z0-9]+)*" placeholder="night-harbour"></label>
+      <label>Theme files<input name="files" type="file" multiple required accept=".toml,.png,.jpg,.jpeg,.mp3,.ogg,.flac,.wav"></label>
+      <label>Edit token (for updates)<input name="token" type="password" autocomplete="off"></label>
+      <label class="rights"><input name="rights" type="checkbox" required> I have the right to distribute every file and have excluded commercial recordings and private music.</label>
+      <button class="btn primary">Publish theme</button>
+      <p role="status"></p>
+    </form>
+    <div id="receipt" hidden>
+      <label>Save your private edit token to update or remove this theme.
+        <input id="issued-token" readonly autocomplete="off" spellcheck="false">
+      </label>
+    </div>
+    <details><summary>Remove a theme</summary>
+      <form id="removal">
+        <label>Theme slug<input name="slug" required maxlength="64"></label>
+        <label>Edit token<input type="password" name="token" required autocomplete="off"></label>
+        <button class="btn">Remove theme</button>
+        <p role="status"></p>
+      </form>
+    </details>
+  </section>
+</main>
+</body>
+</html>
