@@ -47,7 +47,10 @@ Settings; Feather remembers it as `file:<folder name>`.
 
 ## Importing and publishing themes
 
-In Settings, use **Browse registry** to find a theme, or download a
+In Settings, choose **Browse registry** to load the first page. Use **Next page** and
+**Previous page** to browse, or choose **Browse registry** again to refresh.
+
+You can also download a
 `<slug>.feathertheme` file from the [theme directory](https://feather.lh3k.dev/themes/).
 In Feather's Settings, choose **Import .feathertheme** and open the download.
 Feather selects the installed theme. Importing a changed version preserves the older folder and its edits.
