@@ -137,4 +137,6 @@ byId('removal').onsubmit = event => {
     return 'Removed ' + slug + '.';
   });
 };
+byId('upload').querySelector('button[type=submit]').disabled = false;
+byId('removal').querySelector('button[type=submit]').disabled = false;
 refresh();

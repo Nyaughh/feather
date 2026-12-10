@@ -31,12 +31,12 @@
   <section id="publish">
     <h2>Publish a theme</h2>
     <p>Choose theme.toml and the image or sound files it uses. Select up to 40 files totaling 2 MiB. Keep private music on your device.</p>
-    <form id="upload">
+    <form id="upload" method="post">
       <label>Theme slug<input name="slug" required maxlength="64" pattern="[a-z0-9]+(\x2d[a-z0-9]+)*" placeholder="night-harbour"></label>
       <label>Theme files<input name="files" type="file" multiple required accept=".toml,.png,.jpg,.jpeg,.mp3,.ogg,.flac,.wav"></label>
       <label>Edit token (for updates)<input name="token" type="password" autocomplete="off"></label>
       <label class="rights"><input name="rights" type="checkbox" required> I have the right to distribute every file and have excluded commercial recordings and private music.</label>
-      <button class="btn primary">Publish theme</button>
+      <button class="btn primary" type="submit" disabled>Publish theme</button>
       <p role="status"></p>
     </form>
     <div id="receipt" hidden>
@@ -45,10 +45,10 @@
       </label>
     </div>
     <details><summary>Remove a theme</summary>
-      <form id="removal">
+      <form id="removal" method="post">
         <label>Theme slug<input name="slug" required maxlength="64"></label>
         <label>Edit token<input type="password" name="token" required autocomplete="off"></label>
-        <button class="btn">Remove theme</button>
+        <button class="btn" type="submit" disabled>Remove theme</button>
         <p role="status"></p>
       </form>
     </details>
