@@ -131,6 +131,10 @@ Send requests to [the theme API](https://feather.lh3k.dev/api/themes).
 A bundle is a JSON object with a `files` array. Each entry has a `name` and a `data`
 string containing the file bytes in standard padded base64.
 
+Listings return up to 100 themes per page, sorted by slug in ascending ASCII order.
+When the response includes `nextCursor`, request the next page with `?after=<nextCursor>`.
+The last page omits the cursor. To refresh the directory, start again with a plain GET.
+
 | Request | Result |
 |---|---|
 | GET | `{"themes":[{"slug":"night-harbour","name":"Night Harbour","version":1}]}` |
