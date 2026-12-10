@@ -105,6 +105,8 @@ pub enum Cmd {
     ToggleSettings,
     /// Open the dialog for pasting in a theme.
     ImportTheme,
+    PickThemeBundle,
+    ThemeRegistry(crate::theme_registry::Request),
     /// Show the folder theme files go in, making it first if need be.
     OpenThemesFolder,
     /// Copy the instructions for an AI agent to make a theme.
@@ -1333,6 +1335,7 @@ pub struct App {
     /// Shares settings with the other windows.
     store: Store,
     pub theme_import: Option<ThemeImport>,
+    pub registry: crate::theme_registry::Registry,
     /// Themes from files: the bundled one and the themes folder's.
     pub themes: crate::theme_files::Library,
     /// Draws a theme's background behind the panels.
@@ -1382,6 +1385,7 @@ impl App {
             settings,
             store,
             theme_import: None,
+            registry: Default::default(),
             themes,
             backdrop: crate::backdrop::Backdrop::new(),
             sound: crate::sound::Player::new(cc.egui_ctx.clone()),
@@ -1563,6 +1567,12 @@ impl App {
                         .add_filter("Audio", &["mp3", "ogg", "flac", "wav"])
                         .pick_file(),
                 ),
+                Picking::ThemeBundle => pollster::block_on(
+                    dialog
+                        .set_title("Import a Feather theme")
+                        .add_filter("Feather theme", &["feathertheme"])
+                        .pick_file(),
+                ),
                 Picking::StartupFolder => pollster::block_on(
                     dialog
                         .set_title("Choose startup terminal folder")
@@ -1615,6 +1625,9 @@ impl App {
                     if let Some(path) = picked {
                         cmds.push(match picking {
                             Picking::Music(id) => Cmd::SetMusic(id, path),
+                            Picking::ThemeBundle => {
+                                Cmd::ThemeRegistry(crate::theme_registry::Request::File(path))
+                            }
                             Picking::StartupFolder => Cmd::SetStartupFolder(path),
                             Picking::Folder => Cmd::OpenRepo(path),
                             Picking::File => Cmd::OpenPickedFile(path),
@@ -1908,6 +1921,10 @@ impl App {
             (Cmd::ToggleSidebar, _) => self.settings.sidebar_open = !self.settings.sidebar_open,
             (Cmd::ToggleSettings, _) => self.settings_open = !self.settings_open,
             (Cmd::ImportTheme, _) => self.theme_import = Some(ThemeImport::default()),
+            (Cmd::PickThemeBundle, _) => self.pick(Picking::ThemeBundle, ctx),
+            (Cmd::ThemeRegistry(request), _) => {
+                self.registry.start(request, self.themes.dir.clone(), ctx)
+            }
             (Cmd::CopyThemePrompt, _) => {
                 ctx.copy_text(crate::theme_files::AGENT_PROMPT.to_owned());
                 self.toast = Some(Toast::info(
@@ -2135,6 +2152,7 @@ impl eframe::App for App {
         // Picks up setting changes, edited theme files, and the system
         // switching light/dark.
         self.themes.poll();
+        self.registry.poll(&mut self.settings, &self.themes);
         theme::apply(&ctx, &self.settings, &self.themes);
         let file_theme = self.themes.find(&self.settings.theme_name);
         self.backdrop
@@ -2206,6 +2224,7 @@ impl eframe::App for App {
 #[derive(Clone)]
 enum Picking {
     Music(String),
+    ThemeBundle,
     StartupFolder,
     Folder,
     File,

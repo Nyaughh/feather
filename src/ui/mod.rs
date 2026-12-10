@@ -165,6 +165,7 @@ pub fn root(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             &mut app.settings_open,
             &settings::Themes {
                 library: &app.themes,
+                registry: &app.registry,
                 picture_errors: &app.backdrop.errors,
             },
             &app.updater,

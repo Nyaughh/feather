@@ -19,6 +19,7 @@ use crate::update::{self, Updater};
 /// The themes from files, and what is wrong with any of them.
 pub struct Themes<'a> {
     pub library: &'a Library,
+    pub registry: &'a crate::theme_registry::Registry,
     /// Pictures of the theme in use that couldn't be shown.
     pub picture_errors: &'a [String],
 }
@@ -150,6 +151,8 @@ fn body(
             }
         },
     );
+
+    registry_section(ui, themes, cmds);
 
     section(ui, "Editor");
     row(
@@ -431,6 +434,85 @@ fn command_line(ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             cmds.push(cmd);
         }
     });
+}
+
+fn registry_section(ui: &mut Ui, themes: &Themes<'_>, cmds: &mut Vec<Cmd>) {
+    use crate::theme_registry::{PUBLISH, Request};
+    section(ui, "Themes");
+    let registry = themes.registry;
+    let can_install = !registry.busy() && themes.library.dir.is_some();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (label, enabled, cmd) in [
+            (
+                "Browse registry",
+                !registry.busy(),
+                Cmd::ThemeRegistry(Request::Browse(0)),
+            ),
+            ("Import .feathertheme", can_install, Cmd::PickThemeBundle),
+            ("Publish a theme", true, Cmd::OpenUrl(PUBLISH.into())),
+        ] {
+            if button(ui, ButtonKind::Secondary, label, None, enabled).clicked() {
+                cmds.push(cmd);
+            }
+        }
+    });
+    if !registry.message.is_empty() {
+        ui.add_space(6.0);
+        ui.label(&registry.message);
+    }
+    if registry.page() > 0 || registry.next_cursor.is_some() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let ready = !registry.busy();
+            if button(
+                ui,
+                ButtonKind::Secondary,
+                "Previous page",
+                None,
+                ready && registry.page() > 0,
+            )
+            .clicked()
+            {
+                cmds.push(Cmd::ThemeRegistry(Request::Browse(registry.page() - 1)));
+            }
+            ui.label(format!("Page {}", registry.page() + 1));
+            if button(
+                ui,
+                ButtonKind::Secondary,
+                "Next page",
+                None,
+                ready && registry.next_cursor.is_some(),
+            )
+            .clicked()
+            {
+                cmds.push(Cmd::ThemeRegistry(Request::Browse(registry.page() + 1)));
+            }
+        });
+    }
+    if !registry.entries.is_empty() {
+        ScrollArea::vertical()
+            .id_salt(("theme_registry", registry.page()))
+            .max_height(260.0)
+            .show(ui, |ui| {
+                for entry in &registry.entries {
+                    row(
+                        ui,
+                        &entry.name,
+                        &format!("{} · Version {}", entry.slug, entry.version),
+                        |ui| {
+                            if button(ui, ButtonKind::Secondary, "Install", None, can_install)
+                                .clicked()
+                            {
+                                cmds.push(Cmd::ThemeRegistry(Request::Download(
+                                    entry.slug.clone(),
+                                )));
+                            }
+                        },
+                    );
+                }
+            });
+    }
 }
 
 fn section(ui: &mut Ui, title: &str) {

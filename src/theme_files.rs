@@ -74,7 +74,7 @@ const POLL: Duration = Duration::from_millis(500);
 const FIRST_SCAN_WAIT: Duration = Duration::from_millis(250);
 /// Watching gives up counting past this many files, so a folder someone
 /// filled with something else can't make it slow.
-const MAX_WATCHED_ENTRIES: usize = 4000;
+pub(crate) const MAX_WATCHED_ENTRIES: usize = 4000;
 
 /// Instructions for an AI agent to make a theme, complete enough to paste
 /// into any chat. The same text is on the website and is the body of the
@@ -540,6 +540,7 @@ fn read_palette(
     name: &'static str,
     table: &toml::Table,
     warnings: &mut Vec<String>,
+    notices: &mut Vec<String>,
 ) -> Result<Palette, String> {
     let mut known: Vec<&str> = SEED_COLORS.to_vec();
     known.push("radius");
@@ -566,7 +567,7 @@ fn read_palette(
     let palette = seed.palette();
     let ratio = contrast(palette.text, palette.bg_panel);
     if ratio < 4.5 {
-        warnings.push(format!(
+        notices.push(format!(
             "In [{name}], text on panel has a contrast of {ratio:.1}:1, which is hard to read. \
              Aim for at least 4.5:1."
         ));
@@ -595,9 +596,21 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
             None => format!("{MANIFEST}: {message}."),
         }
     })?;
+    parse_table(&root, id, dir, false)
+}
+
+/// Registry imports reject unknown settings and out-of-range values. Local
+/// editing retains the loader's forgiving behavior and shows its warnings.
+pub(crate) fn parse_table(
+    root: &toml::Table,
+    id: &str,
+    dir: Option<&Path>,
+    strict: bool,
+) -> Result<Parsed, String> {
     let mut warnings = Vec::new();
+    let mut notices = Vec::new();
     let mut broken = Vec::new();
-    let top = Section::new("", &root, &TOP_KEYS, &mut warnings);
+    let top = Section::new("", root, &TOP_KEYS, &mut warnings);
     let name = top
         .text("name")?
         .map(|n| n.trim().to_owned())
@@ -609,11 +622,11 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
     let description = top.text("description")?.unwrap_or_default();
     top.text("author")?;
 
-    let dark = table(&root, "dark")?
-        .map(|t| read_palette("dark", t, &mut warnings))
+    let dark = table(root, "dark")?
+        .map(|t| read_palette("dark", t, &mut warnings, &mut notices))
         .transpose()?;
-    let light = table(&root, "light")?
-        .map(|t| read_palette("light", t, &mut warnings))
+    let light = table(root, "light")?
+        .map(|t| read_palette("light", t, &mut warnings, &mut notices))
         .transpose()?;
     let (dark, light) = match (dark, light) {
         (Some(dark), Some(light)) => (dark, light),
@@ -632,13 +645,13 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
         scrim: DEFAULT_SCRIM,
         ..Visuals::NONE
     };
-    if let Some(table) = table(&root, "panels")? {
+    if let Some(table) = table(root, "panels")? {
         let mut panels = Section::new("panels", table, &PANEL_KEYS, &mut warnings);
         if let Some(opacity) = panels.number("opacity", MIN_PANEL_OPACITY..=1.0)? {
             visuals.panel_opacity = opacity;
         }
     }
-    if let Some(table) = table(&root, "background")? {
+    if let Some(table) = table(root, "background")? {
         let mut section = Section::new("background", table, &BACKGROUND_KEYS, &mut warnings);
         let image = section.text("image")?;
         let kind = section
@@ -667,7 +680,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
                         .to_owned()
                 })?;
                 if animate.is_some() || water_colors.iter().any(Option::is_some) {
-                    warnings.push(ignored(
+                    notices.push(ignored(
                         "water_*/animate",
                         "they only apply to type = \"water\"",
                     ));
@@ -684,10 +697,10 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
             }
             "water" => {
                 if image.is_some() {
-                    warnings.push(ignored("image", "the background is water"));
+                    notices.push(ignored("image", "the background is water"));
                 }
                 if fit.is_some() {
-                    warnings.push(ignored("fit", "the background is water"));
+                    notices.push(ignored("fit", "the background is water"));
                 }
                 let [top_color, bottom, light] = water_colors;
                 visuals.background = Background::Water(Water {
@@ -700,7 +713,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
             _ => {}
         }
     }
-    if let Some(table) = table(&root, "character")? {
+    if let Some(table) = table(root, "character")? {
         let mut section = Section::new("character", table, &CHARACTER_KEYS, &mut warnings);
         let image = section.text("image")?.ok_or_else(|| {
             "`[character] image` is missing. Name an SVG or PNG in the theme's folder, like \
@@ -734,7 +747,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
         }
     }
     let mut interaction = Interaction::default();
-    if let Some(table) = table(&root, "interaction")? {
+    if let Some(table) = table(root, "interaction")? {
         let section = Section::new("interaction", table, &INTERACTION_KEYS, &mut warnings);
         interaction.row_highlight = section.color("row_highlight")?;
         interaction.title_menu = section.flag("title_menu")?.unwrap_or(false);
@@ -766,7 +779,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
         }
     }
     let mut sound = None;
-    if let Some(table) = table(&root, "sound")? {
+    if let Some(table) = table(root, "sound")? {
         let mut section = Section::new("sound", table, &SOUND_KEYS, &mut warnings);
         let file = section.text("file")?.ok_or_else(|| {
             "`[sound] file` is missing. Name a sound in the theme's folder, like \
@@ -789,7 +802,7 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
         let delay = section.number("delay", 0.0..=MAX_DELAY)?.unwrap_or(0.0);
         let pause_unfocused = section.flag("pause_unfocused")?;
         if play == Play::Once && pause_unfocused.is_some() {
-            section.warnings.push(format!(
+            notices.push(format!(
                 "{} is ignored: a sound played once always plays to its end. It applies to \
                  play = \"loop\".",
                 place("sound", "pause_unfocused")
@@ -816,6 +829,10 @@ pub fn parse(text: &str, id: &str, dir: Option<&Path>) -> Result<Parsed, String>
         visuals.scrim = 0.0;
     }
 
+    if strict && let Some(problem) = warnings.first() {
+        return Err(problem.clone());
+    }
+    warnings.extend(notices);
     Ok(Parsed {
         theme: FileTheme {
             id: id.to_owned(),

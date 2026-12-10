@@ -1020,6 +1020,7 @@ checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 name = "feather"
 version = "0.9.0"
 dependencies = [
+ "base64 0.22.1",
  "eframe",
  "egui",
  "egui_commonmark",
@@ -1033,11 +1034,13 @@ dependencies = [
  "rfd",
  "rodio",
  "ron",
+ "rustix 1.1.6",
  "same-file",
  "self-replace",
  "serde",
  "serde_json",
  "sha2",
+ "symphonia",
  "syntect",
  "tar",
  "tempfile",

@@ -24,6 +24,7 @@ mod store;
 mod terminal;
 mod theme;
 mod theme_files;
+mod theme_registry;
 mod themes;
 mod tree;
 mod ui;
