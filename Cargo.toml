@@ -29,7 +29,6 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 ron = "0.12"
 # Same version egui_extras uses; "text" lets SVGs (README badges) show their labels.
 resvg = { version = "0.45", default-features = false, features = ["text"] }
-tempfile = "3"
 sha2 = "0.11"
 self-replace = "1"
 same-file = "1"
