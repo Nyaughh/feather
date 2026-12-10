@@ -67,18 +67,47 @@ function themeRow({slug, name, version}) {
   return row;
 }
 
-async function refresh() {
-  await run(byId('refresh'), byId('catalog-status'), async () => {
-    const {themes} = await request(api);
+let nextCursor;
+let catalogRequest = 0;
+
+async function loadThemes(after) {
+  const current = ++catalogRequest;
+  const more = byId('more');
+  const list = byId('themes');
+  const status = byId(after ? 'more-status' : 'catalog-status');
+  if (!after) {
+    nextCursor = undefined;
+    more.hidden = true;
+    byId('more-status').textContent = '';
+    list.replaceChildren();
+  }
+  more.disabled = true;
+  byId('refresh').disabled = !after;
+  status.textContent = 'Loading themes…';
+  try {
+    const {themes, nextCursor: cursor} = await request(after ? api + '?after=' + encodeURIComponent(after) : api);
+    if (current !== catalogRequest) return;
     if (!Array.isArray(themes)) throw new Error('Unable to read the directory.');
     const rows = themes.map(theme => {
       if (!slugPattern.test(theme.slug) || theme.slug.length > 64) throw new Error('Invalid theme listing.');
       return themeRow(theme);
     });
-    byId('themes').replaceChildren(...rows);
-    return rows.length ? '' : 'No themes published yet.';
-  });
+    list.append(...rows);
+    nextCursor = cursor;
+    more.hidden = !cursor;
+    status.textContent = after ? list.children.length + ' themes shown.' : rows.length ? '' : 'No themes published yet.';
+  } catch (error) {
+    if (current === catalogRequest) status.textContent = error.message + (after ? ' Select Load more themes to retry.' : ' Select Refresh to retry.');
+  } finally {
+    if (current === catalogRequest) {
+      byId('refresh').disabled = false;
+      more.disabled = false;
+    }
+  }
 }
+
+const refresh = () => loadThemes();
+byId('more').onclick = () => loadThemes(nextCursor);
 
 async function makeBundle(selected) {
   const files = Array.from(selected);

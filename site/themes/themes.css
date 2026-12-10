@@ -8,6 +8,8 @@ h2 { margin-bottom: 6px; }
 button, summary { cursor: pointer; }
 button:disabled { opacity: .55; cursor: wait; }
 #themes { list-style: none; padding: 0; }
+#more { margin-top: 16px; }
+#more[hidden] { display: none; }
 #themes li, form, #receipt { background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px; padding: 20px; margin-top: 14px; }
 #themes li div:first-child { flex: 1 1 220px; overflow-wrap: anywhere; }
 #themes li small { font-family: var(--mono); }
