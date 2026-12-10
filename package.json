@@ -2,11 +2,13 @@
   "name": "feather-theme-registry",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "test:registry": "node --test tests/registry.test.mjs"
   },
   "dependencies": {
-    "music-metadata": "13.2.2",
     "pg": "8.23.1",
     "sharp": "0.35.6",
     "smol-toml": "1.9.1"

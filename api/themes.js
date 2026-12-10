@@ -51,9 +51,11 @@ export default async function themes(req, res) {
     const pool = await database.connect();
     let result;
     if (req.method === 'GET') {
-      const slugs = new URL(req.url, 'https://localhost').searchParams.getAll('slug');
-      if (slugs.length > 1) throw new RegistryError(400, 'Provide a single slug.');
-      result = await readThemes(pool, slugs.length ? checkSlug(slugs[0]) : null);
+      const params = new URL(req.url, 'https://localhost').searchParams;
+      const slugs = params.getAll('slug');
+      const cursors = params.getAll('after');
+      if (slugs.length + cursors.length > 1) throw new RegistryError(400, 'Provide a single slug or directory cursor.');
+      result = await readThemes(pool, slugs.length ? checkSlug(slugs[0]) : null, cursors.length ? checkSlug(cursors[0]) : '');
     } else {
       const address = process.env.VERCEL === '1' ? req.headers['x-vercel-forwarded-for'] : req.socket.remoteAddress;
       await consumeWrite(pool, String(address || 'unknown'));
@@ -66,10 +68,10 @@ export default async function themes(req, res) {
           res.statusCode = result.token ? 201 : 200;
           break;
         case 'report':
-          result = await report(pool, slug);
+          result = await report(pool, slug, body.version);
           break;
         case 'remove':
-          result = await remove(pool, slug, body.token, process.env.REGISTRY_ADMIN_TOKEN);
+          result = await remove(pool, slug, body.token, process.env.REGISTRY_ADMIN_TOKEN, body.version);
           break;
         default:
           throw new RegistryError(400, 'Unknown registry action.');

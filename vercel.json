@@ -1,6 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "functions": {
+    "api/themes.js": {
+      "includeFiles": "registry/{audio-worker.mjs,theme-audio.wasm}",
+      "maxDuration": 60
+    }
+  },
   "installCommand": "npm ci",
   "buildCommand": "node tools/build-site.mjs",
   "outputDirectory": "dist",

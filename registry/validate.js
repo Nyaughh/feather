@@ -1,6 +1,7 @@
 import { parse } from 'smol-toml';
 import sharp from 'sharp';
-import { parseBuffer } from 'music-metadata';
+import { Worker } from 'node:worker_threads';
+import { resolve } from 'node:path';
 
 export class RegistryError extends Error {
   constructor(status, message) {
@@ -100,45 +101,36 @@ function manifest(bytes, files) {
   return name;
 }
 
-function flacHasFrame(bytes) {
-  let offset = 4;
-  let last = false;
-  while (!last && offset + 4 <= bytes.length) {
-    last = Boolean(bytes[offset] & 128);
-    offset += 4 + bytes.readUIntBE(offset + 1, 3);
+async function checkImage(name, bytes) {
+  const png = name.toLowerCase().endsWith('.png');
+  try {
+    if (png ? bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' :
+      bytes.subarray(0, 3).toString('hex') !== 'ffd8ff') throw Error();
+    const img = sharp(bytes, { limitInputPixels: 8192 ** 2, failOn: 'warning' });
+    const { width, height, format } = await img.metadata();
+    if (format !== (png ? 'png' : 'jpeg') || width > 8192 || height > 8192) throw Error();
+    await img.resize(1, 1).raw().toBuffer();
+  } catch {
+    throw new RegistryError(400, name + ' must contain a supported image matching its extension.');
   }
-  return last && bytes[offset] === 255 && (bytes[offset + 1] & 254) === 248;
 }
 
-async function media(name, bytes) {
-  const ext = name.split('.').at(-1).toLowerCase();
-  const header = bytes.subarray(0, 4).toString('latin1');
+async function checkAudio(assets) {
+  const worker = new Worker(resolve('registry/audio-worker.mjs'), { workerData: assets });
+  let timer;
   try {
-    if (IMAGE.test(name)) {
-      const png = ext === 'png';
-      if (png ? bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' :
-        bytes.subarray(0, 3).toString('hex') !== 'ffd8ff') throw Error();
-      const img = sharp(bytes, { limitInputPixels: 8192 ** 2, failOn: 'warning' });
-      const { width, height, format } = await img.metadata();
-      if (format !== (png ? 'png' : 'jpeg') || width > 8192 || height > 8192) throw Error();
-      // Decode the image without retaining a full uncompressed copy.
-      await img.resize(1, 1).raw().toBuffer();
-      return;
+    const invalid = await new Promise((done, reject) => {
+      worker.once('message', done);
+      worker.once('error', reject);
+      worker.once('exit', () => reject(new Error('Audio validation worker ended early.')));
+      timer = setTimeout(() => reject(new RegistryError(400, 'Audio took too long to decode.')), 20_000);
+    });
+    if (invalid !== null) {
+      throw new RegistryError(400, invalid + ' must decode completely within 128 Mi samples and match its extension.');
     }
-    const signatures = {
-      mp3: header.startsWith('ID3') || (bytes[0] === 255 && (bytes[1] & 224) === 224),
-      wav: header === 'RIFF' && bytes.subarray(8, 12).toString() === 'WAVE' && bytes.readUInt32LE(4) === bytes.length - 8,
-      flac: header === 'fLaC' && flacHasFrame(bytes),
-      ogg: header === 'OggS'
-    };
-    if (!signatures[ext]) throw Error();
-    const { format } = await parseBuffer(bytes, { size: bytes.length, path: name },
-      { duration: true, skipCovers: true, maxMemoryAllocation: MAX_BYTES, maxMetadataEntries: 4096 });
-    const codecs = { mp3: /Layer 3$/i, wav: /^(?:PCM|IEEE_FLOAT|IEEE Float|EXTENSIBLE)$/i, flac: /^FLAC$/, ogg: /^Vorbis I$/ };
-    if (!codecs[ext].test(format.codec) || !format.sampleRate || !format.numberOfChannels ||
-      !Number.isFinite(format.duration) || format.duration <= 0) throw Error();
-  } catch {
-    throw new RegistryError(400, name + ' must contain a supported image or audio stream matching its extension.');
+  } finally {
+    clearTimeout(timer);
+    await worker.terminate();
   }
 }
 
@@ -165,8 +157,11 @@ export async function validateBundle(bundle) {
     files.set(name, bytes);
   }
   const name = manifest(files.get('theme.toml'), files);
+  const audio = [];
   for (const [filename, bytes] of files) {
-    if (filename !== 'theme.toml') await media(filename, bytes);
+    if (IMAGE.test(filename)) await checkImage(filename, bytes);
+    if (AUDIO.test(filename)) audio.push({ name: filename, data: bytes });
   }
+  if (audio.length) await checkAudio(audio);
   return { name, files };
 }

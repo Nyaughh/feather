@@ -17,6 +17,7 @@ const schema = `
     data bytea NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 2097152),
     PRIMARY KEY (slug, name)
   );
+  CREATE INDEX IF NOT EXISTS feather_theme_directory ON feather_themes (slug COLLATE "C") WHERE removed_at IS NULL;
   CREATE TABLE IF NOT EXISTS feather_theme_reports (
     slug text REFERENCES feather_themes ON DELETE CASCADE,
     version integer NOT NULL,
@@ -48,7 +49,7 @@ async function transaction(pool, fn) {
 
 export function openDatabase(url) {
   const pool = new pg.Pool({ connectionString: url, max: 4, connectionTimeoutMillis: 4000,
-    idleTimeoutMillis: 10_000, allowExitOnIdle: true, statement_timeout: 8000 });
+    idleTimeoutMillis: 10_000, allowExitOnIdle: true, query_timeout: 8000 });
   pool.on('error', () => console.error('Registry database connection interrupted.'));
   let ready;
   return {
@@ -109,9 +110,11 @@ export async function publish(pool, slug, token, { name, files }) {
   });
 }
 
-export async function readThemes(pool, slug) {
+export async function readThemes(pool, slug, after) {
   if (slug === null) {
-    const { rows } = await pool.query('SELECT slug, name, version FROM feather_themes WHERE removed_at IS NULL ORDER BY slug');
+    const { rows } = await pool.query(`SELECT slug, name, version FROM feather_themes
+      WHERE removed_at IS NULL AND slug COLLATE "C" > $1 ORDER BY slug COLLATE "C" LIMIT 101`, [after]);
+    if (rows.length > 100) return { themes: rows.slice(0, 100), nextCursor: rows[99].slug };
     return { themes: rows };
   }
   const { rows } = await pool.query('SELECT name, data FROM feather_theme_files WHERE slug=$1 ORDER BY name', [slug]);
@@ -119,21 +122,31 @@ export async function readThemes(pool, slug) {
   return { files: rows.map(({ name, data }) => ({ name, data: data.toString('base64') })) };
 }
 
-export async function report(pool, slug) {
-  const result = await pool.query(`INSERT INTO feather_theme_reports (slug, version)
-    SELECT slug, version FROM feather_themes WHERE slug=$1 AND removed_at IS NULL
-    ON CONFLICT (slug, version) DO UPDATE SET reports=feather_theme_reports.reports+1, last_report_at=now()`, [slug]);
-  if (!result.rowCount) throw new RegistryError(404, 'Theme not found.');
-  return { slug, reported: true };
+function checkReviewedVersion(version, current) {
+  if (!Number.isSafeInteger(version) || version < 1) throw new RegistryError(400, 'Provide the reviewed version number.');
+  if (version !== current) throw new RegistryError(409, 'This theme has changed. Refresh and review the current version.');
 }
 
-export async function remove(pool, slug, token, adminToken) {
+export async function report(pool, slug, version) {
   return transaction(pool, async client => {
-    const { rows } = await client.query('SELECT edit_hash FROM feather_themes WHERE slug=$1 AND removed_at IS NULL FOR UPDATE', [slug]);
+    const { rows } = await client.query('SELECT version FROM feather_themes WHERE slug=$1 AND removed_at IS NULL FOR SHARE', [slug]);
     if (!rows.length) throw new RegistryError(404, 'Theme not found.');
-    if (!matches(token, rows[0].edit_hash) && !(adminToken && matches(token, digest(adminToken)))) {
+    checkReviewedVersion(version, rows[0].version);
+    await client.query(`INSERT INTO feather_theme_reports (slug, version) VALUES ($1, $2)
+      ON CONFLICT (slug, version) DO UPDATE SET reports=feather_theme_reports.reports+1, last_report_at=now()`, [slug, version]);
+    return { slug, reported: true };
+  });
+}
+
+export async function remove(pool, slug, token, adminToken, version) {
+  return transaction(pool, async client => {
+    const { rows } = await client.query('SELECT edit_hash, version FROM feather_themes WHERE slug=$1 AND removed_at IS NULL FOR UPDATE', [slug]);
+    if (!rows.length) throw new RegistryError(404, 'Theme not found.');
+    const owner = matches(token, rows[0].edit_hash);
+    if (!owner && !(adminToken && matches(token, digest(adminToken)))) {
       throw new RegistryError(403, 'Invalid removal token.');
     }
+    if (!owner || version !== undefined) checkReviewedVersion(version, rows[0].version);
     await client.query('DELETE FROM feather_theme_files WHERE slug=$1', [slug]);
     await client.query('UPDATE feather_themes SET removed_at=now(), edit_hash=NULL, name=NULL WHERE slug=$1', [slug]);
     return { slug, removed: true };
