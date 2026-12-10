@@ -21,6 +21,7 @@
 
 mod cues;
 mod meter;
+mod private_music;
 pub use cues::Cue;
 
 use meter::{History, Metered};
@@ -770,6 +771,7 @@ pub struct Player {
     pub cues: cues::CuePlayer,
     ctx: eframe::egui::Context,
     director: Director,
+    private_music: private_music::Selection,
     data_dir: Option<PathBuf>,
     shared: Option<Arc<Shared>>,
     /// Held while the window is open; see [`first_window`].
@@ -784,17 +786,27 @@ impl Player {
             ctx,
             cues: Default::default(),
             director: Director::new(first),
+            private_music: Default::default(),
             data_dir,
             shared: None,
             _windows: windows,
         }
     }
 
+    pub fn import_music(&self, source: &Path) -> Result<String, String> {
+        let dir = self
+            .data_dir
+            .as_deref()
+            .ok_or("Cannot locate Feather data folder")?;
+        private_music::import(dir, source)
+    }
+
     /// Called every frame with the current theme's sound. Cheap: with
     /// sounds off it compares a flag; on, it hands the player thread
     /// anything that changed.
     pub fn update(&mut self, sound: Option<&Sound>, settings: &Settings, focused: bool) {
-        let resolved = resolve(sound, settings);
+        let track = self.private_music.track(self.data_dir.as_deref(), settings);
+        let resolved = resolve(track.or(sound), settings);
         if self.director.step(resolved.as_ref(), focused) {
             let want = self.director.want().cloned();
             self.send(want);

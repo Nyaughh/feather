@@ -33,6 +33,8 @@ const AUTO_SAVE_SECONDS: f64 = 1.0;
 pub enum Cmd {
     PickRepo,
     PickStartupFolder,
+    PickMusic,
+    SetMusic(String, PathBuf),
     SetStartupFolder(PathBuf),
     /// Ask for a file to open.
     PickFile,
@@ -1551,9 +1553,16 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let root = self.repo.as_ref().map(|r| r.root.clone());
+        let purpose = picking.clone();
         std::thread::spawn(move || {
             let mut dialog = rfd::AsyncFileDialog::new();
-            let picked = match picking {
+            let picked = match &purpose {
+                Picking::Music(_) => pollster::block_on(
+                    dialog
+                        .set_title("Use my own music")
+                        .add_filter("Audio", &["mp3", "ogg", "flac", "wav"])
+                        .pick_file(),
+                ),
                 Picking::StartupFolder => pollster::block_on(
                     dialog
                         .set_title("Choose startup terminal folder")
@@ -1599,12 +1608,13 @@ impl App {
         let (now, focused) = ctx.input(|i| (i.time, i.focused));
 
         if let Some((picking, rx)) = &self.dialog {
-            let picking = *picking;
+            let picking = picking.clone();
             match rx.try_recv() {
                 Ok(picked) => {
                     self.dialog = None;
                     if let Some(path) = picked {
                         cmds.push(match picking {
+                            Picking::Music(id) => Cmd::SetMusic(id, path),
                             Picking::StartupFolder => Cmd::SetStartupFolder(path),
                             Picking::Folder => Cmd::OpenRepo(path),
                             Picking::File => Cmd::OpenPickedFile(path),
@@ -1849,6 +1859,13 @@ impl App {
     fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         match (cmd, &mut self.repo) {
+            (Cmd::PickMusic, _) => self.pick(Picking::Music(self.settings.theme_name.clone()), ctx),
+            (Cmd::SetMusic(id, source), _) => match self.sound.import_music(&source) {
+                Ok(name) => {
+                    self.settings.private_music.insert(id, name);
+                }
+                Err(e) => self.toast = Some(Toast::error(e, now)),
+            },
             (Cmd::PickStartupFolder, _) => self.pick(Picking::StartupFolder, ctx),
             (Cmd::SetStartupFolder(path), _) => self.settings.startup_terminal_folder = Some(path),
             (Cmd::PickRepo, _) => self.pick(Picking::Folder, ctx),
@@ -2132,7 +2149,7 @@ impl eframe::App for App {
         ui::interactions::begin(
             &ctx,
             in_use
-                && self.settings.theme_sounds
+                && self.settings.sound_effects
                 && file_theme.is_some_and(|theme| theme.interaction.has_cues()),
         );
         let mut cmds = Vec::new();
@@ -2186,8 +2203,9 @@ impl eframe::App for App {
 }
 
 /// Which picker is open.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Picking {
+    Music(String),
     StartupFolder,
     Folder,
     File,

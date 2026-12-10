@@ -48,7 +48,7 @@ impl CuePlayer {
         focused: bool,
     ) {
         if !focused
-            || !settings.theme_sounds
+            || !settings.sound_effects
             || settings.sound_volume <= 0.0
             || interaction.is_none_or(|theme| !theme.has_cues())
         {
@@ -141,7 +141,7 @@ mod tests {
         let (mut player, rx) = capture();
         player.dispatch(Some(Cue::Hover), Some(theme), &settings, true);
         assert!(rx.recv().is_err());
-        settings.theme_sounds = true;
+        settings.sound_effects = true;
         let (mut player, rx) = capture();
         for event in [Cue::Hover, Cue::Activate, Cue::Back] {
             player.dispatch(Some(event), Some(theme), &settings, true);

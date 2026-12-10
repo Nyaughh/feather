@@ -123,6 +123,9 @@ pub struct Settings {
     pub showcase: bool,
     /// Play the sound a theme comes with. Off unless the user turns it on.
     pub theme_sounds: bool,
+    pub sound_effects: bool,
+    /// Selected private music blobs, keyed by the stable theme ID.
+    pub private_music: std::collections::BTreeMap<String, String>,
     /// From 0 to 1; multiplies the theme's own volume.
     pub sound_volume: f32,
     /// Once, loop, or as the theme says.
@@ -184,6 +187,8 @@ impl Default for Settings {
             accent: Accent::Theme,
             showcase: false,
             theme_sounds: false,
+            sound_effects: false,
+            private_music: Default::default(),
             sound_volume: 0.5,
             sound_play: SoundPlay::Theme,
             zoom: 1.0,
@@ -219,7 +224,10 @@ impl Settings {
         if self.revision < 2 && self.theme_name == "clay" {
             self.theme_name = crate::themes::DEFAULT_THEME.to_owned();
         }
-        self.revision = 2;
+        if self.revision < 3 {
+            self.sound_effects = self.theme_sounds;
+            self.revision = 3;
+        }
     }
 
     /// Brings values loaded from disk back into their valid ranges.

@@ -999,7 +999,11 @@ fn sound_file(dir: Option<&Path>, name: &str, setting: &str) -> Result<SoundFile
     checked_sound(root, Path::new(folder).join(relative), &shown)
 }
 
-fn checked_sound(root: &Path, relative: PathBuf, shown: &str) -> Result<SoundFile, String> {
+pub(crate) fn checked_sound(
+    root: &Path,
+    relative: PathBuf,
+    shown: &str,
+) -> Result<SoundFile, String> {
     let kind = match extension(&relative).as_str() {
         "ogg" | "oga" => SoundKind::Ogg,
         "wav" => SoundKind::Wav,

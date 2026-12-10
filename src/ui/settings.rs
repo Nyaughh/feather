@@ -134,7 +134,7 @@ fn body(
         },
         |ui| toggle(ui, "showcase", &mut settings.showcase),
     );
-    sound_rows(ui, settings, themes.library);
+    sound_rows(ui, settings, cmds);
     row(
         ui,
         "Interface size",
@@ -550,21 +550,42 @@ fn stepper(
 }
 
 /// Theme sounds: off unless turned on, and then how loud and how they play.
-fn sound_rows(ui: &mut Ui, settings: &mut Settings, library: &Library) {
-    let has_sound = library
-        .find(&settings.theme_name)
-        .is_some_and(|t| t.sound.is_some() || t.interaction.has_cues());
+fn sound_rows(ui: &mut Ui, settings: &mut Settings, cmds: &mut Vec<Cmd>) {
     row(
         ui,
-        "Theme sounds",
-        if has_sound {
-            "Play this theme's music and interaction sounds."
-        } else {
-            "Play the sound a theme comes with. This theme has none."
-        },
-        |ui| toggle(ui, "theme_sounds", &mut settings.theme_sounds),
+        "Sound effects",
+        "Play this theme's interaction sounds.",
+        |ui| toggle(ui, "sound_effects", &mut settings.sound_effects),
     );
-    if !settings.theme_sounds {
+    row(
+        ui,
+        "Theme music",
+        "Play this theme's background track.",
+        |ui| toggle(ui, "theme_music", &mut settings.theme_sounds),
+    );
+    row(
+        ui,
+        "Music file",
+        "Your copy stays private to Feather.",
+        |ui| {
+            if button(ui, ButtonKind::Secondary, "Use my own music…", None, true).clicked() {
+                cmds.push(Cmd::PickMusic);
+            }
+        },
+    );
+    if settings.private_music.contains_key(&settings.theme_name) {
+        row(
+            ui,
+            "Selected track",
+            "Using your own music for this theme.",
+            |ui| {
+                if button(ui, ButtonKind::Secondary, "Use theme track", None, true).clicked() {
+                    settings.private_music.remove(&settings.theme_name);
+                }
+            },
+        );
+    }
+    if !settings.theme_sounds && !settings.sound_effects {
         return;
     }
     row(
@@ -579,6 +600,9 @@ fn sound_rows(ui: &mut Ui, settings: &mut Settings, library: &Library) {
             }
         },
     );
+    if !settings.theme_sounds {
+        return;
+    }
     row(
         ui,
         "Play sound",

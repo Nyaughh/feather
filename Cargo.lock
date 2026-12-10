@@ -1040,6 +1040,7 @@ dependencies = [
  "sha2",
  "syntect",
  "tar",
+ "tempfile",
  "toml",
  "two-face",
  "ureq",

@@ -413,7 +413,7 @@ fn encode(map: &Map<String, Value>) -> Option<String> {
 /// `fallback` value in the settings, and their raw value in the map.
 /// `None` if the text isn't a settings file at all.
 fn decode(text: &str, fallback: &Settings) -> Option<(Map<String, Value>, Settings)> {
-    let Ok(Value::Object(raw)) = serde_json::from_str::<Value>(text) else {
+    let Ok(Value::Object(mut raw)) = serde_json::from_str::<Value>(text) else {
         return None;
     };
     let mut settings = match serde_json::from_value::<Settings>(Value::Object(raw.clone())) {
@@ -440,7 +440,16 @@ fn decode(text: &str, fallback: &Settings) -> Option<(Map<String, Value>, Settin
             serde_json::from_value(Value::Object(map)).ok()?
         }
     };
+    let migrate_clay = settings.revision < 2 && settings.theme_name == "clay";
+    let migrate_audio = settings.revision < 3;
     prepare(&mut settings);
+    if migrate_clay {
+        raw.insert("theme_name".into(), settings.theme_name.clone().into());
+    }
+    if migrate_audio {
+        raw.insert("sound_effects".into(), Value::Bool(settings.sound_effects));
+        raw.insert("revision".into(), settings.revision.into());
+    }
     Some((raw, settings))
 }
 
@@ -467,7 +476,22 @@ fn merge(
     let (mut out, disk) = disk.unwrap_or_else(|| (base_map.clone(), base.clone()));
     for (key, value) in &local_map {
         if base_map.get(key) != Some(value) {
-            out.insert(key.clone(), value.clone());
+            if key == "private_music" {
+                let mut tracks = disk.private_music.clone();
+                for id in base.private_music.keys() {
+                    if !local.private_music.contains_key(id) {
+                        tracks.remove(id);
+                    }
+                }
+                for (id, track) in &local.private_music {
+                    if base.private_music.get(id) != Some(track) {
+                        tracks.insert(id.clone(), track.clone());
+                    }
+                }
+                out.insert(key.clone(), serde_json::to_value(tracks).ok()?);
+            } else {
+                out.insert(key.clone(), value.clone());
+            }
         }
     }
     if !recent_ops.is_empty() {
@@ -794,6 +818,29 @@ mod tests {
         assert!(!read.startup_terminal_enabled);
         assert!(read.startup_terminal_command.is_empty());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn legacy_audio_switch_migrates_and_saves_independent_choices() {
+        for enabled in [true, false] {
+            for mode in ["Once", "Theme", "Loop"] {
+                let saved = serde_json::json!({"revision": 2, "theme_sounds": enabled,
+                    "sound_volume": 0.7, "sound_play": mode})
+                .to_string();
+                let (raw, base) = decode(&saved, &defaults()).unwrap();
+                assert_eq!((base.theme_sounds, base.sound_effects), (enabled, enabled));
+                let mut local = base.clone();
+                local.theme_sounds = !enabled;
+                let (text, merged) = merge(&base, &local, &[], Some((raw, base.clone()))).unwrap();
+                assert_eq!(decode(&text, &defaults()).unwrap().1, merged);
+                assert_eq!(
+                    (merged.theme_sounds, merged.sound_effects),
+                    (!enabled, enabled)
+                );
+                assert_eq!(serde_json::to_value(merged.sound_play).unwrap(), mode);
+                assert_eq!(merged.sound_volume, 0.7);
+            }
+        }
     }
 
     /// A settings file in a fresh temporary folder.
