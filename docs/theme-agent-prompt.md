@@ -106,6 +106,9 @@ private music and local overrides. Confirm the rights declaration for the files 
 Save the private edit token returned on first publish. Use the same slug and token to
 publish an update or choose **Remove a theme**. Removed slugs stay reserved.
 Avoid Windows device names when choosing a slug. Anyone can use **Report** on a listing.
+The site sends the version displayed on that listing. For moderator removal, enter the
+integer version you inspected in the **Reviewed version** field. If the theme has
+changed, refresh the directory and review the new version before acting again.
 
 ### Files accepted by the registry
 
@@ -140,8 +143,8 @@ The last page omits the cursor. To refresh the directory, start again with a pla
 | GET | `{"themes":[{"slug":"night-harbour","name":"Night Harbour","version":1}]}` |
 | GET with `?slug=night-harbour` | The bundle, ready to save as `night-harbour.feathertheme`. |
 | POST JSON with `action` set to `publish`, plus `slug`, `bundle` and `rights: true` | Returns `slug` and `version`, plus a private `token` on first publish. Supply the token when updating. |
-| POST JSON with `action` set to `report` and a `slug` | Flags the listing for review. |
-| POST JSON with `action` set to `remove`, plus `slug` and `token` | Removes the listing. |
+| POST JSON with `action` set to `report`, plus `slug` and the displayed integer `version` | Records a report for that version. If the listing has changed, returns HTTP 409. |
+| POST JSON with `action` set to `remove`, plus `slug`, `token` and the reviewed integer `version` | Requires `version` for moderator removal. Owners can omit it when using their edit token. If a supplied version differs from the current one, returns HTTP 409 and keeps the listing. |
 
 ## `theme.toml`
 
