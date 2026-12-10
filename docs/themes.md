@@ -3,7 +3,7 @@
 A Feather theme can be a folder of files: a `theme.toml` that gives its colours,
 and, if you like, a background picture (or Feather's animated water), your
 own character picture in front of it, how see-through the panels are, and a
-sound to play (only if you turn theme sounds on). Feather watches the
+sound to play (only if you enable Theme music). Feather watches the
 themes folder, so a theme appears in **Settings > Appearance** as soon as it's
 saved, and changes to it show up a moment later in every open window.
 
@@ -44,6 +44,55 @@ the themes folder is `themes` inside that folder, on every system.
 
 Folders whose names start with `.` are skipped. Pick a theme by clicking it in
 Settings; Feather remembers it as `file:<folder name>`.
+
+## Importing and publishing themes
+
+In Settings, use **Browse registry** to find a theme, or download a
+`<slug>.feathertheme` file from the [theme directory](https://feather.lh3k.dev/themes/).
+In Feather's Settings, choose **Import .feathertheme** and open the download.
+Feather selects the installed theme. Importing a changed version preserves the older folder and its edits.
+
+To share a theme, open **Publish a theme** in the directory. Pick a slug such as
+`night-harbour` (1–64 lowercase ASCII letters or digits, with single hyphens between groups).
+Include only work you own or have permission to redistribute. Exclude commercial recordings,
+private music and local overrides. Confirm the rights declaration for the files you submit.
+Save the private edit token returned on first publish. Use the same slug and token to
+publish an update or choose **Remove a theme**. Removed slugs stay reserved.
+Avoid Windows device names when choosing a slug. Anyone can use **Report** on a listing.
+
+### Files accepted by the registry
+
+- Include one UTF-8 `theme.toml` of at most 256 KiB. A bundle holds at most 40 files,
+  including the manifest, and at most 2 MiB of decoded data across all files combined.
+  Give the theme a name of 1–120 Unicode code points after trimming, without control
+  characters. Use recognised keys and values within their documented ranges.
+- Put every file at the top level. Use 1–128 ASCII characters per filename.
+  Start with a letter or digit and use only letters, digits, dots, underscores and hyphens.
+  Avoid trailing dots and Windows device names such as `CON.png`. Names must be unique
+  even when compared without case.
+- Include only images or audio named in the active `background.image`, `character.image`,
+  `sound.file` or `interaction.hover`, `interaction.activate` and `interaction.back` fields.
+  Match filenames exactly, including case. Use PNG or JPEG for images and MP3, Ogg Vorbis,
+  FLAC or WAV for audio. Keep images within 8192 pixels on each side.
+  Some formats and subfolders that work locally cannot be published.
+- Keep Persona's local override files (`persona-lobby.*`, `persona-hover.*`, `persona-activate.*`
+  and `persona-back.*`) out of the bundle. Never export tracks from Feather's private music folder.
+
+### Registry API
+
+Send requests to [the theme API](https://feather.lh3k.dev/api/themes).
+A bundle is a JSON object with a `files` array. Each entry has a `name` and a `data`
+string containing the file bytes in standard padded base64.
+
+| Request | Result |
+|---|---|
+| GET | `{"themes":[{"slug":"night-harbour","name":"Night Harbour","version":1}]}` |
+| GET with `?slug=night-harbour` | The bundle, ready to save as `night-harbour.feathertheme`. |
+| POST JSON with `action` set to `publish`, plus `slug`, `bundle` and `rights: true` | Returns `slug` and `version`, plus a private `token` on first publish. Supply the token when updating. |
+| POST JSON with `action` set to `report` and a `slug` | Flags the listing for review. |
+| POST JSON with `action` set to `remove`, plus `slug` and `token` | Removes the listing. |
+
+For hosting, storage and moderation, see [Registry operations](registry-operations.md).
 
 ## A complete example
 
@@ -201,16 +250,29 @@ All five keys are optional. `row_highlight` takes a color and paints hovered row
 
 `title_menu`, when `true` (it needs `row_highlight`), lays the welcome screen out as a title menu: Open repository, your recent folders and Settings in heavy capitals against the right edge, low in the window. The row under the pointer gets a `row_highlight` bar that runs off the right edge, and its label cycles between solid and outlined letters.
 
-`hover`, `activate` and `back` each name a short audio file in the theme folder, using the same formats, size and path checks as `[sound]`. Theme sounds must be enabled. Entering a menu item plays the hover cue once. Choosing an item plays the activate cue. Dismissing a menu or dialog with Escape plays the back cue. Cues use the volume set in Settings. The music playback button controls the background track independently.
+Turn on **Sound effects** to hear the theme's menu cues. Moving onto an item plays
+`hover`, choosing it plays `activate`, and dismissing a menu or dialog with Escape
+plays `back`. Each key names a short file with the same local format, size and path
+limits as `[sound]`. The cues and music share a volume setting. You can leave cues
+on while music is off, or play music with silent menus.
 
-The bundled Persona theme includes three original CC0 cues and a local music slot. To use your own copy of “I Will Protect You -Reload-” by ATLUS Sound Team, open Settings > Appearance > Open themes folder and place your MP3 directly in that folder as `persona-lobby.mp3`. The slot also accepts `.ogg`, `.flac` and `.wav` with the same base name and the usual 10 MB limit. With Persona selected and Theme sounds enabled, the theme loops the track through the existing playback control. Removing the file clears the slot. The three cues have slots too: a recording of your own named `persona-hover`, `persona-activate` or `persona-back` (with one of those extensions) in the same folder replaces that tone, for Persona only.
+### Private music for any theme
+
+Select the theme, choose **Use my own music…** in Settings and pick an MP3,
+Ogg Vorbis, FLAC or WAV file. Feather copies it into `private-music` beside
+the themes folder and remembers it for that theme. Enable **Theme music** to
+listen. Your track loops by default, and you can choose Once in Settings.
+**Use theme track** returns playback to the theme's own music.
+
+Persona includes three original CC0 menu cues. Existing local overrides still
+work directly inside the themes folder. Use `persona-lobby` for music or
+`persona-hover`, `persona-activate` and `persona-back` for cues, followed by
+`.mp3`, `.ogg`, `.flac` or `.wav`. These files stay on your computer.
 
 ### `[sound]`
 
 A sound the theme plays: a gentle chime when Feather starts, say, or
-water lapping in a loop. **Nothing plays unless the person turns on Settings >
-Appearance > Theme sounds**, which is off to begin with; there they also set
-the volume and can choose Once or Loop over what the theme says.
+water lapping in a loop. Enable **Theme music** in Settings to listen, adjust the volume or choose Once or Loop.
 
 | Key               | Type                                     | Default   | Meaning |
 |-------------------|------------------------------------------|-----------|---------|

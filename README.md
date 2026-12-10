@@ -193,9 +193,15 @@ runs, in every window, and lists anything wrong with them under the themes in
 Settings. The **Showcase** switch there makes the panels nearly clear to show a
 background off, while keeping text readable.
 
-A theme can also bring a sound (Ogg, WAV, MP3 or FLAC) that plays once at
-start or loops. Nothing plays unless **Settings > Appearance > Theme sounds**
-is on.
+Browse the [theme directory](https://feather.lh3k.dev/themes/), download a
+`.feathertheme` file and choose **Import .feathertheme** in Settings. Use
+**Publish a theme** in the directory to share a manifest and assets you have
+permission to redistribute. Exclude commercial recordings. The [theme guide](docs/themes.md#importing-and-publishing-themes)
+covers bundle limits, updates, reports and removal.
+
+In Settings, **Sound effects** controls menu cues and **Theme music** controls
+the background track. To pair any theme with music from your computer, select
+the theme and choose **Use my own music…**. That track stays private.
 
 Persona, one of the built-in themes, is written this way: deep-blue animated
 water behind navy glass, with square corners. Its look is inspired by
